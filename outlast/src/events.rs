@@ -361,10 +361,13 @@ fn version(stored: i64) -> u64 {
 /// skips a version or an id another transaction took. More than one event
 /// are inserted in one statement that fails on such a conflict, under a
 /// savepoint that the append releases before it returns. On the conflict
-/// the append rolls back to the savepoint and reads again. In a
+/// the append rolls back to the savepoint and reads again. On any other
+/// failure of that insert it rolls back to the savepoint too, and answers
+/// [`AppendError::Database`] with the transaction usable. In a
 /// `REPEATABLE READ` or `SERIALIZABLE` transaction, whose read does not see
-/// the other transaction, the answer is [`AppendError::Database`] with the
-/// unique violation, and the transaction stays usable.
+/// the other transaction, a batch answers [`AppendError::Database`] with the
+/// unique violation or a serialization failure, and the transaction stays
+/// usable.
 ///
 /// When another transaction is appending to the same stream and has not
 /// finished, this call waits for it: its commit makes the answer
@@ -467,19 +470,24 @@ async fn insert_together(
         }
         Err(error) => return Err(error.into()),
     };
-    let collision = match insert(conn, INSERT, stream, order, after, events).await {
-        Ok(_) => None,
-        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some(UNIQUE_VIOLATION) => {
-            Some(sqlx::Error::Database(error))
+    let failure = match insert(conn, INSERT, stream, order, after, events).await {
+        Ok(_) => {
+            if saved {
+                sqlx::raw_sql(RELEASE).execute(&mut *conn).await?;
+            }
+            return Ok(None);
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => error,
     };
     if saved {
-        sqlx::raw_sql(if collision.is_none() { RELEASE } else { UNDO })
-            .execute(&mut *conn)
-            .await?;
+        sqlx::raw_sql(UNDO).execute(&mut *conn).await?;
     }
-    Ok(collision)
+    match failure {
+        sqlx::Error::Database(error) if error.code().as_deref() == Some(UNIQUE_VIOLATION) => {
+            Ok(Some(sqlx::Error::Database(error)))
+        }
+        error => Err(error.into()),
+    }
 }
 
 fn recorded(row: &PgRow) -> Result<Recorded, sqlx::Error> {

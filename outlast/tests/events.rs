@@ -955,3 +955,57 @@ async fn one_event_in_a_repeatable_read_transaction_that_lost_its_place_aborts_t
     assert!(!usable);
     assert_eq!(total(&everything(&pool).await), [1]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_in_a_serializable_transaction_that_lost_its_place_to_another_leaves_the_transaction_usable()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query("CREATE TABLE marker (name text NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stream = book("dune");
+    let serializable = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE";
+
+    let mut other = pool.begin().await.unwrap();
+    sqlx::raw_sql(serializable)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    append(&mut other, &stream, Expected::Any, &[pages(1), pages(2)])
+        .await
+        .unwrap();
+    let appending = tokio::spawn({
+        let pool = pool.clone();
+        let stream = stream.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::raw_sql(serializable).execute(&mut *tx).await.unwrap();
+            let appended = append(&mut tx, &stream, Expected::Any, &[pages(3), pages(4)]).await;
+            let marked = sqlx::query("INSERT INTO marker (name) VALUES ('after')")
+                .execute(&mut *tx)
+                .await
+                .is_ok();
+            let committed = tx.commit().await.is_ok();
+            (appended, marked, committed)
+        }
+    });
+    someone_waits_for_a_row_lock(&pool).await;
+    other.commit().await.unwrap();
+    let (appended, marked, committed) = within("the append to end", appending).await.unwrap();
+
+    let markers: Vec<String> = sqlx::query_scalar("SELECT name FROM marker")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        appended,
+        Err(AppendError::Database(sqlx::Error::Database(ref error)))
+            if error.code().as_deref() == Some("40001")
+    ));
+    assert!(marked);
+    assert!(committed);
+    assert_eq!(markers, ["after"]);
+    assert_eq!(total(&everything(&pool).await), [1, 2]);
+}

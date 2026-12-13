@@ -69,13 +69,13 @@ impl Mode {
 }
 
 #[derive(Clone)]
-struct Notifier(Arc<tokio::sync::Notify>);
+struct Notifier(Arc<tokio::sync::Notify>, Arc<tokio::task::AbortHandle>);
 
 impl Notifier {
     fn start(pool: PgPool) -> Notifier {
         let pending = Arc::new(tokio::sync::Notify::new());
         let waiting = pending.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             loop {
                 waiting.notified().await;
                 let _ = sqlx::query("SELECT pg_notify('outlast_outbox', '')")
@@ -83,7 +83,7 @@ impl Notifier {
                     .await;
             }
         });
-        Notifier(pending)
+        Notifier(pending, Arc::new(task.abort_handle()))
     }
 
     fn wake(&self) {
@@ -123,6 +123,20 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
         .execute(&pool)
         .await
         .unwrap();
+    let mut left = 0;
+    for _ in 0..50 {
+        left = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'LISTEN %' AND pid <> pg_backend_pid()",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(left, 0, "no listener of an earlier run is left");
     let expected = load.producers * load.each;
     let record = Record {
         latencies: Arc::new(Mutex::new(Vec::with_capacity(expected))),
@@ -132,6 +146,7 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
     };
     let stop = Arc::new(tokio::sync::Notify::new());
     let mut dispatchers = Vec::new();
+    let mut listeners = Vec::new();
     for _ in 0..2 {
         let dispatcher = Dispatcher::new(
             db.pool().await,
@@ -151,13 +166,13 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
             let mut listener = PgListener::connect_with(&db.pool().await).await.unwrap();
             listener.listen("outlast_outbox").await.unwrap();
             let wakes = mode != Mode::TriggerNoWake;
-            tokio::spawn(async move {
+            listeners.push(tokio::spawn(async move {
                 while listener.recv().await.is_ok() {
                     if wakes {
                         wake.wake();
                     }
                 }
-            });
+            }));
         }
         let stop = stop.clone();
         dispatchers.push(tokio::spawn(async move {
@@ -209,6 +224,12 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
     for d in dispatchers {
         let _ = tokio::time::timeout(Duration::from_secs(5), d).await;
     }
+    notifier.1.abort();
+    for listener in listeners {
+        listener.abort();
+        let _ = listener.await;
+    }
+    pool.close().await;
 
     let mut sorted = record.latencies.lock().unwrap().clone();
     sorted.sort_unstable();

@@ -18,7 +18,7 @@ The aim is to be ten times better than the best tool for each part, measured, no
 | Event store and projections | KurrentDB (EventStoreDB), Marten, Axon |
 | In Rust | obix, eventastic, outbox-core |
 
-Ten times better is counted on what a user feels: statements and round trips for each operation, throughput and p99 under the same load on the same machine, the time from `cargo add` to a first message sent, the processes and servers to run beside the database (none), and how exactly a document says what happens on a crash, each with a test. A claim of a number names the benchmark that shows it.
+Ten times better is counted on what a user feels: statements and round trips for each operation, throughput and p99 under the same load on the same machine, the time from `cargo add` to a first message sent, the processes and servers to run beside the database (none), and how exactly a document says what happens on a crash, each with a test. Ten times better is the sum of what a user gains, not one measure alone: five times easier to adopt and five times faster count together as ten. No single measure has to reach ten times, and none of them may be bought with correctness. A claim of a number names the benchmark that shows it.
 
 When work hits a bottleneck or a hard problem, read this section again before choosing a way out. Ask how the best player for that part solves it, and what solution would be ten times better on the measures above without giving up correctness.
 

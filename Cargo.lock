@@ -1487,6 +1487,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "outlast-bench"
+version = "0.0.0"
+dependencies = [
+ "outlast",
+ "outlast-testkit",
+ "serde_json",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "outlast-testkit"
 version = "0.5.0"
 dependencies = [

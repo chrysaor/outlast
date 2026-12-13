@@ -1,0 +1,44 @@
+name: Bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds of each mode, the median is reported
+        type: number
+        default: 5
+      load:
+        description: One load to run, or all
+        type: choice
+        options: [all, trickle, burst]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+jobs:
+  outbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Run
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          LOAD_INPUT: ${{ inputs.load }}
+        run: |
+          if [ "$LOAD_INPUT" != all ]; then export LOAD="$LOAD_INPUT"; fi
+          nproc
+          cargo run --release -p outlast-bench | tee bench.txt
+          {
+            echo '```'
+            cat bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

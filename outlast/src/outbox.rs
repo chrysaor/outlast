@@ -11,6 +11,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sqlx::postgres::PgListener;
 use sqlx::types::Json;
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
@@ -275,6 +276,99 @@ impl Wake {
     /// a dispatcher that is busy, or telling it twice, costs nothing.
     pub fn wake(&self) {
         self.0.notify_one();
+    }
+}
+
+/// The channel that [`Notifier`] notifies and [`wake_on_notify`] listens on.
+pub const CHANNEL: &str = "outlast_outbox";
+
+/// Wakes a dispatcher through `wake` each time a [`Notifier`] in any process
+/// notifies, until `shutdown` completes.
+///
+/// It holds one connection of `pool` for `LISTEN` while it runs. Polling
+/// goes on beside it, so a notify only shortens the wait: a notify that is
+/// lost, such as one sent while the connection is cut and opened again, is
+/// found at the next poll. After a cut it wakes the dispatcher once, then
+/// listens again.
+///
+/// # Errors
+///
+/// Returns the error of the first `LISTEN`, for example behind a connection
+/// pooler that does not support it. Errors after that are retried.
+pub async fn wake_on_notify(
+    pool: &PgPool,
+    wake: Wake,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), sqlx::Error> {
+    let mut listener = PgListener::connect_with(pool).await?;
+    listener.listen(CHANNEL).await?;
+    let mut shutdown = pin!(shutdown);
+    loop {
+        let heard = tokio::select! {
+            biased;
+            () = &mut shutdown => return Ok(()),
+            heard = listener.try_recv() => heard,
+        };
+        wake.wake();
+        if heard.is_err() {
+            tokio::select! {
+                biased;
+                () = &mut shutdown => return Ok(()),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    }
+}
+
+/// Tells the dispatchers that run [`wake_on_notify`], in any process, to
+/// look for messages now.
+///
+/// Call [`Notifier::notify`] after the transaction that published has
+/// committed. A task of the notifier sends the notify on its own connection,
+/// never in a transaction of the caller, and at most one every
+/// [`Notifier::SPACING`]: the calls that come within it fold into one notify
+/// at its end. A burst of publishes therefore sends few notifies, and the
+/// caller never waits for one. Every clone shares the task, which ends when
+/// the last clone is dropped.
+#[derive(Clone, Debug)]
+pub struct Notifier {
+    asked: tokio::sync::mpsc::Sender<()>,
+}
+
+impl Notifier {
+    /// The least time between two notifies of one notifier.
+    pub const SPACING: Duration = Duration::from_millis(5);
+
+    /// A notifier that sends on a connection of `pool`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime, because it spawns its
+    /// task there.
+    pub fn new(pool: PgPool) -> Notifier {
+        let (asked, mut asks) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            while asks.recv().await.is_some() {
+                if let Err(error) = sqlx::query("SELECT pg_notify($1, '')")
+                    .bind(CHANNEL)
+                    .execute(&pool)
+                    .await
+                {
+                    tracing::warn!(%error, "outbox notify failed, the next poll finds the message");
+                }
+                tokio::time::sleep(Notifier::SPACING).await;
+            }
+        });
+        Notifier { asked }
+    }
+
+    /// Asks for a notify that is sent after this call, within
+    /// [`Notifier::SPACING`] of the one before. It returns at once.
+    ///
+    /// A notify that fails is logged and not sent again: the message waits
+    /// for the next poll.
+    pub fn notify(&self) {
+        let _ = self.asked.try_send(());
     }
 }
 

@@ -21,6 +21,7 @@ Benchmarks of outlast against the measures in the Direction section of [AGENTS.m
 | trigger | A statement trigger on the outbox calls `pg_notify` in the publishing transaction |
 | trig-nowake | The trigger notifies, but the dispatcher ignores it: the cost of the notify alone |
 | after-commit | The producer sends `pg_notify` after each commit |
+| library | `outbox::wake_on_notify` beside each dispatcher, and `outbox::Notifier::notify` after each commit |
 | coalesced | The producer asks a task of its process to notify, which keeps at most one notify in flight |
 
 The [Bench workflow](../.github/workflows/bench.yml) runs it on a GitHub runner by hand, so that numbers come from a machine with nothing else on it. Compare numbers only within one run.

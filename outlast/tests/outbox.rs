@@ -1197,10 +1197,7 @@ async fn a_dispatcher_that_listens_sends_a_message_notified_by_another_process_w
     publish(&elsewhere, "wallet-1", "note", "0:0")
         .await
         .unwrap();
-    outlast::outbox::Notifier::new(elsewhere)
-        .notify()
-        .await
-        .unwrap();
+    outlast::outbox::Notifier::new(elsewhere).notify();
 
     eventually("the notified dispatcher to send the message", || async {
         (lanes.sent().len() == 1).then_some(())
@@ -1242,10 +1239,7 @@ async fn a_dispatcher_whose_listening_connection_was_cut_hears_notifies_again() 
     publish(&elsewhere, "wallet-1", "note", "0:0")
         .await
         .unwrap();
-    outlast::outbox::Notifier::new(elsewhere)
-        .notify()
-        .await
-        .unwrap();
+    outlast::outbox::Notifier::new(elsewhere).notify();
 
     eventually(
         "the dispatcher to send the message notified after the cut",
@@ -1257,7 +1251,8 @@ async fn a_dispatcher_whose_listening_connection_was_cut_hears_notifies_again() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn notifies_from_many_tasks_at_once_all_return_and_reach_a_listener() {
+async fn notifies_from_many_tasks_at_once_fold_into_few_and_one_asked_during_the_spacing_is_still_sent()
+ {
     let db = database().await;
     let pool = db.pool().await;
     let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
@@ -1269,14 +1264,26 @@ async fn notifies_from_many_tasks_at_once_all_return_and_reach_a_listener() {
     let mut notifying = JoinSet::new();
     for _ in 0..50 {
         let notifier = notifier.clone();
-        notifying.spawn(async move { notifier.notify().await });
+        notifying.spawn(async move { notifier.notify() });
     }
     while let Some(done) = notifying.join_next().await {
-        done.unwrap().unwrap();
+        done.unwrap();
     }
+    let mut heard = 0;
+    while let Ok(Ok(Some(_))) =
+        tokio::time::timeout(Duration::from_millis(500), listener.try_recv()).await
+    {
+        heard += 1;
+    }
+    assert!((1..=2).contains(&heard), "{heard} notifies for 50 calls");
 
-    let heard = within("a notify to reach the listener", listener.recv())
+    notifier.notify();
+    within("the first notify of a new burst", listener.recv())
         .await
         .unwrap();
-    assert_eq!(heard.channel(), "outlast_outbox");
+    notifier.notify();
+    let later = within("a notify asked during the spacing", listener.recv())
+        .await
+        .unwrap();
+    assert_eq!(later.channel(), "outlast_outbox");
 }

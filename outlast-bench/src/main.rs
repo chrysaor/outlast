@@ -226,7 +226,7 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
                             .unwrap();
                     }
                     Mode::Coalesced | Mode::Spaced5 | Mode::Spaced20 => notifier.wake(),
-                    Mode::Library => library.notify().await.unwrap(),
+                    Mode::Library => library.notify(),
                     _ => {}
                 }
                 if !pause.is_zero() {

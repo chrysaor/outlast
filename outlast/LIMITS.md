@@ -74,7 +74,8 @@ No module moves work it gave up on to another table.
 
 - `outbox::wake_on_notify` needs `LISTEN`. PgBouncer in transaction mode and RDS Proxy do not support it: there `wake_on_notify` returns an error, and dispatchers keep polling.
 - It holds one connection of its pool for as long as it runs.
-- A notify is lost when it is sent while no listener is connected, such as during a cut of the connection, and when the future of `Notifier::notify` is dropped or fails. The message waits for the next poll. `tests/outbox.rs`: `a_dispatcher_whose_listening_connection_was_cut_hears_notifies_again`.
+- A notify is lost when it is sent while no listener is connected, such as during a cut of the connection, and when the notify of a `Notifier` fails, which it logs. The message waits for the next poll. `tests/outbox.rs`: `a_dispatcher_whose_listening_connection_was_cut_hears_notifies_again`.
+- `Notifier` sends at most one notify every `Notifier::SPACING` (5 ms), so a wake can come up to that much later than the commit. `Notifier::new` spawns a task and needs a Tokio runtime.
 - `Notifier` folds calls only within one process. Each process that publishes sends its own notifies, and each notify wakes every listening dispatcher, which then all poll.
 
 ## One database

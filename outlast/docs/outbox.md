@@ -102,11 +102,12 @@ async fn charge(pool: &PgPool, notifier: &Notifier, wallet: &str) -> Result<(), 
     let mut tx = pool.begin().await?;
     outbox::publish(&mut *tx, wallet, "wallet-charged", &1).await?;
     tx.commit().await?;
-    notifier.notify().await
+    notifier.notify();
+    Ok(())
 }
 ```
 
-The notify goes out on its own connection after your commit, never in your transaction: a `NOTIFY` in the publishing transaction takes a lock at commit that every notifying transaction of the database waits for, which cost 30% or more of publish throughput in `outlast-bench`. Calls of `Notifier::notify` that come while one is sent fold into one more notify.
+The notify goes out on its own connection after your commit, never in your transaction: a `NOTIFY` in the publishing transaction takes a lock at commit that every notifying transaction of the database waits for, which cost 30% or more of publish throughput in `outlast-bench`. A notifier sends at most one notify every `Notifier::SPACING` (5 ms), and the calls that come within it fold into one at its end: a notify for every publish of a burst cost about 19% of publish throughput there, while dispatchers that are busy need no wake at all. `notify` returns at once and never makes the caller wait.
 
 `run_once` takes and sends at most one message and returns its `Outcome`. Use it in tests to drive a dispatcher one step at a time.
 

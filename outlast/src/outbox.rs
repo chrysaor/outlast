@@ -324,57 +324,51 @@ pub async fn wake_on_notify(
 /// look for messages now.
 ///
 /// Call [`Notifier::notify`] after the transaction that published has
-/// committed. Calls that come while a notify is being sent are folded into
-/// one more notify, so a burst of publishes sends few. Every clone shares
-/// this folding.
+/// committed. A task of the notifier sends the notify on its own connection,
+/// never in a transaction of the caller, and at most one every
+/// [`Notifier::SPACING`]: the calls that come within it fold into one notify
+/// at its end. A burst of publishes therefore sends few notifies, and the
+/// caller never waits for one. Every clone shares the task, which ends when
+/// the last clone is dropped.
 #[derive(Clone, Debug)]
 pub struct Notifier {
-    pool: PgPool,
-    folding: std::sync::Arc<Folding>,
-}
-
-#[derive(Debug, Default)]
-struct Folding {
-    sending: tokio::sync::Mutex<()>,
-    again: std::sync::atomic::AtomicBool,
+    asked: tokio::sync::mpsc::Sender<()>,
 }
 
 impl Notifier {
-    /// A notifier that sends on a connection of `pool`, outside any
-    /// transaction of the caller.
+    /// The least time between two notifies of one notifier.
+    pub const SPACING: Duration = Duration::from_millis(5);
+
+    /// A notifier that sends on a connection of `pool`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime, because it spawns its
+    /// task there.
     pub fn new(pool: PgPool) -> Notifier {
-        Notifier {
-            pool,
-            folding: std::sync::Arc::default(),
-        }
+        let (asked, mut asks) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            while asks.recv().await.is_some() {
+                if let Err(error) = sqlx::query("SELECT pg_notify($1, '')")
+                    .bind(CHANNEL)
+                    .execute(&pool)
+                    .await
+                {
+                    tracing::warn!(%error, "outbox notify failed, the next poll finds the message");
+                }
+                tokio::time::sleep(Notifier::SPACING).await;
+            }
+        });
+        Notifier { asked }
     }
 
-    /// Makes sure a notify is sent after this call began. It returns at
-    /// once when another call is sending and will send again for it.
+    /// Asks for a notify that is sent after this call, within
+    /// [`Notifier::SPACING`] of the one before. It returns at once.
     ///
-    /// # Errors
-    ///
-    /// Returns the error of the notify it sent. A notify that is not sent,
-    /// because of an error or a dropped future, only delays the message to
-    /// the next poll.
-    pub async fn notify(&self) -> Result<(), sqlx::Error> {
-        use std::sync::atomic::Ordering::SeqCst;
-        self.folding.again.store(true, SeqCst);
-        loop {
-            let Ok(sending) = self.folding.sending.try_lock() else {
-                return Ok(());
-            };
-            while self.folding.again.swap(false, SeqCst) {
-                sqlx::query("SELECT pg_notify($1, '')")
-                    .bind(CHANNEL)
-                    .execute(&self.pool)
-                    .await?;
-            }
-            drop(sending);
-            if !self.folding.again.load(SeqCst) {
-                return Ok(());
-            }
-        }
+    /// A notify that fails is logged and not sent again: the message waits
+    /// for the next poll.
+    pub fn notify(&self) {
+        let _ = self.asked.try_send(());
     }
 }
 

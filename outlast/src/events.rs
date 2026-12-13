@@ -31,9 +31,6 @@ const RELEASE: &str = "RELEASE SAVEPOINT outlast_append";
 
 const UNDO: &str = "ROLLBACK TO SAVEPOINT outlast_append; RELEASE SAVEPOINT outlast_append";
 
-// Sent alone, with no arguments, so that it goes by the simple query
-// protocol: there the transaction of a statement outside a transaction block
-// starts at the time of the statement, and the two are equal.
 const IN_BLOCK: &str = "SELECT statement_timestamp() <> transaction_timestamp()";
 
 const UNIQUE_VIOLATION: &str = "23505";
@@ -470,8 +467,6 @@ pub async fn append(
     }
 }
 
-/// Whether the connection is inside a transaction block that sqlx did not
-/// begin, such as one begun with a `BEGIN` statement of the caller.
 async fn in_block(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::raw_sql(IN_BLOCK)
         .fetch_one(&mut *conn)

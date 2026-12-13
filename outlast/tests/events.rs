@@ -493,20 +493,22 @@ async fn an_event_keeps_its_id_its_metadata_and_the_time_of_the_database() {
         .unwrap();
     let id = event.id;
 
-    append_committed(&pool, &stream, Expected::NoStream, &[event, pages(20)])
+    let mut tx = pool.begin().await.unwrap();
+    append(&mut tx, &stream, Expected::NoStream, &[event, pages(20)])
         .await
         .unwrap();
+    let began: time::OffsetDateTime = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
 
     let stored = read_stream(&pool, &stream, 0, 100).await.unwrap();
-    let database_now: time::OffsetDateTime = sqlx::query_scalar("SELECT now()")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
     assert_eq!(stored[0].id, id);
     assert_eq!(stored[0].metadata["reader"], "ana");
     assert_eq!(stored[1].metadata, serde_json::json!({}));
-    assert!(stored[0].recorded_at <= database_now);
-    assert!(database_now - stored[0].recorded_at < time::Duration::minutes(1));
+    assert_eq!(stored[0].recorded_at, began);
+    assert_eq!(stored[1].recorded_at, began);
     assert_eq!(
         Position::from_parts(stored[1].position.parts()),
         stored[1].position
@@ -526,4 +528,608 @@ async fn an_append_of_no_events_writes_nothing_and_answers_the_version() {
 
     assert_eq!(nothing.unwrap(), Appended::Written { version: 1 });
     assert_eq!(total(&everything(&pool).await), [10]);
+}
+
+async fn mark(conn: &mut sqlx::PgConnection, name: &str) {
+    sqlx::query("INSERT INTO marker (name) VALUES ($1)")
+        .bind(name)
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+async fn a_batch_that_shares_an_event_with_an_open_append(
+    other_commits: bool,
+) -> (
+    Result<Appended, AppendError>,
+    Vec<String>,
+    Vec<Recorded>,
+    Vec<Recorded>,
+    [NewEvent; 3],
+) {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query("CREATE TABLE marker (name text NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ours = book("dune");
+    let theirs = book("emma");
+    let batch = [pages(1), pages(2), pages(3)];
+
+    let mut other = pool.begin().await.unwrap();
+    append(
+        &mut other,
+        &theirs,
+        Expected::NoStream,
+        std::slice::from_ref(&batch[1]),
+    )
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    mark(&mut tx, "before").await;
+    let appending = tokio::spawn({
+        let ours = ours.clone();
+        let batch = batch.clone();
+        async move {
+            let appended = append(&mut tx, &ours, Expected::NoStream, &batch).await;
+            (tx, appended)
+        }
+    });
+    someone_waits_for_a_row_lock(&pool).await;
+    if other_commits {
+        other.commit().await.unwrap();
+    } else {
+        other.rollback().await.unwrap();
+    }
+    let (mut tx, appended) = within("the append to end", appending).await.unwrap();
+    mark(&mut tx, "after").await;
+    tx.commit().await.unwrap();
+
+    let markers = sqlx::query_scalar("SELECT name FROM marker ORDER BY name")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let stored_ours = read_stream(&pool, &ours, 0, 100).await.unwrap();
+    let stored_theirs = read_stream(&pool, &theirs, 0, 100).await.unwrap();
+    (appended, markers, stored_ours, stored_theirs, batch)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_refused_for_an_event_another_transaction_committed_writes_none_of_its_events() {
+    let (appended, markers, ours, theirs, batch) =
+        a_batch_that_shares_an_event_with_an_open_append(true).await;
+
+    assert!(matches!(appended, Err(AppendError::EventIdReused(id)) if id == batch[1].id));
+    assert_eq!(markers, ["after", "before"]);
+    assert!(ours.is_empty());
+    assert_eq!(
+        theirs.iter().map(|event| event.id).collect::<Vec<_>>(),
+        [batch[1].id]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_that_waited_for_a_shared_event_that_rolled_back_is_written_whole() {
+    let (appended, markers, ours, theirs, batch) =
+        a_batch_that_shares_an_event_with_an_open_append(false).await;
+
+    assert_eq!(appended.unwrap(), Appended::Written { version: 3 });
+    assert_eq!(markers, ["after", "before"]);
+    assert_eq!(
+        ours.iter()
+            .map(|event| (event.version, event.id))
+            .collect::<Vec<_>>(),
+        batch
+            .iter()
+            .zip(1..)
+            .map(|(event, version)| (version, event.id))
+            .collect::<Vec<_>>()
+    );
+    assert!(theirs.is_empty());
+}
+
+tokio::task_local! {
+    static STATEMENTS: std::sync::Arc<std::sync::atomic::AtomicUsize>;
+}
+
+struct CountStatements;
+
+impl tracing::Subscriber for CountStatements {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "sqlx::query"
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() == "sqlx::query" {
+            let _ = STATEMENTS.try_with(|count| {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+async fn statements_of<T>(work: impl std::future::Future<Output = T>) -> (T, usize) {
+    static COUNTING: std::sync::Once = std::sync::Once::new();
+    COUNTING.call_once(|| tracing::subscriber::set_global_default(CountStatements).unwrap());
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let done = STATEMENTS.scope(count.clone(), work).await;
+    (done, count.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+async fn statements_of_an_append(
+    pool: &PgPool,
+    stream: &Stream,
+    expected: Expected,
+    events: &[NewEvent],
+) -> (Appended, usize) {
+    let mut tx = pool.begin().await.unwrap();
+    let (appended, count) = statements_of(append(&mut tx, stream, expected, events)).await;
+    tx.commit().await.unwrap();
+    (appended.unwrap(), count)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_append_of_one_event_takes_two_statements_and_of_several_four() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+
+    let one = statements_of_an_append(&pool, &stream, Expected::NoStream, &[pages(1)]).await;
+    let several = statements_of_an_append(
+        &pool,
+        &stream,
+        Expected::Version(1),
+        &[pages(2), pages(3), pages(4)],
+    )
+    .await;
+    let after = statements_of_an_append(&pool, &stream, Expected::Any, &[pages(5)]).await;
+
+    assert_eq!(one, (Appended::Written { version: 1 }, 2));
+    assert_eq!(several, (Appended::Written { version: 4 }, 4));
+    assert_eq!(after, (Appended::Written { version: 5 }, 2));
+    assert_eq!(total(&everything(&pool).await), [1, 2, 3, 4, 5]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_append_of_several_events_without_a_transaction_is_written() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+    let mut conn = pool.acquire().await.unwrap();
+
+    let first = append(
+        &mut conn,
+        &stream,
+        Expected::NoStream,
+        &[pages(1), pages(2)],
+    )
+    .await;
+    let second = append(&mut conn, &stream, Expected::Version(2), &[pages(3)]).await;
+
+    assert_eq!(first.unwrap(), Appended::Written { version: 2 });
+    assert_eq!(second.unwrap(), Appended::Written { version: 3 });
+    assert_eq!(total(&everything(&pool).await), [1, 2, 3]);
+}
+
+async fn holds_the_savepoint_of_an_append(conn: &mut sqlx::PgConnection) -> bool {
+    sqlx::raw_sql("SAVEPOINT probe")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let held = sqlx::raw_sql("RELEASE SAVEPOINT outlast_append")
+        .execute(&mut *conn)
+        .await
+        .is_ok();
+    if !held {
+        sqlx::raw_sql("ROLLBACK TO SAVEPOINT probe; RELEASE SAVEPOINT probe")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    held
+}
+
+async fn an_append_without_an_expectation_that_loses_its_place(
+    events: [NewEvent; 2],
+    late: Vec<NewEvent>,
+) -> (Appended, bool, Vec<u32>) {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+
+    let mut first = pool.begin().await.unwrap();
+    append(&mut first, &stream, Expected::Any, &events)
+        .await
+        .unwrap();
+    let second = tokio::spawn({
+        let pool = pool.clone();
+        let stream = stream.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let appended = append(&mut tx, &stream, Expected::Any, &late).await;
+            let held = holds_the_savepoint_of_an_append(&mut tx).await;
+            tx.commit().await.unwrap();
+            (appended.unwrap(), held)
+        }
+    });
+    someone_waits_for_a_row_lock(&pool).await;
+    first.commit().await.unwrap();
+    let (appended, held) = within("the second append to end", second).await.unwrap();
+    (appended, held, total(&everything(&pool).await))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_without_an_expectation_that_lost_its_place_goes_after_and_leaves_no_savepoint() {
+    let (appended, held, stored) = an_append_without_an_expectation_that_loses_its_place(
+        [pages(1), pages(2)],
+        vec![pages(7), pages(8), pages(9)],
+    )
+    .await;
+
+    assert_eq!(appended, Appended::Written { version: 5 });
+    assert!(!held);
+    assert_eq!(stored, [1, 2, 7, 8, 9]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_event_without_an_expectation_that_lost_its_place_goes_after() {
+    let (appended, held, stored) =
+        an_append_without_an_expectation_that_loses_its_place([pages(1), pages(2)], vec![pages(7)])
+            .await;
+
+    assert_eq!(appended, Appended::Written { version: 3 });
+    assert!(!held);
+    assert_eq!(stored, [1, 2, 7]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_whose_append_was_dropped_while_it_waited_leaves_no_gap_when_the_caller_commits() {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query("CREATE TABLE marker (name text NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ours = book("dune");
+    let theirs = book("emma");
+    let batch = [pages(1), pages(2), pages(3)];
+
+    let mut other = pool.begin().await.unwrap();
+    append(
+        &mut other,
+        &theirs,
+        Expected::NoStream,
+        std::slice::from_ref(&batch[1]),
+    )
+    .await
+    .unwrap();
+    let (drop_it, dropped) = tokio::sync::oneshot::channel::<()>();
+    let (was_dropped, has_dropped) = tokio::sync::oneshot::channel::<()>();
+    let (go_on, gone_on) = tokio::sync::oneshot::channel::<()>();
+    let appending = tokio::spawn({
+        let pool = pool.clone();
+        let ours = ours.clone();
+        let batch = batch.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            mark(&mut tx, "before").await;
+            tokio::select! {
+                _ = append(&mut tx, &ours, Expected::NoStream, &batch) => {
+                    panic!("the append ended before it was dropped")
+                }
+                _ = dropped => {}
+            }
+            was_dropped.send(()).unwrap();
+            gone_on.await.unwrap();
+            let marked = sqlx::query("INSERT INTO marker (name) VALUES ('after')")
+                .execute(&mut *tx)
+                .await
+                .is_ok();
+            tx.commit().await.unwrap();
+            marked
+        }
+    });
+    someone_waits_for_a_row_lock(&pool).await;
+    drop_it.send(()).unwrap();
+    within("the append to be dropped", has_dropped)
+        .await
+        .unwrap();
+    other.commit().await.unwrap();
+    go_on.send(()).unwrap();
+    let marked = within("the caller to commit", appending).await.unwrap();
+
+    let markers: Vec<String> = sqlx::query_scalar("SELECT name FROM marker")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let versions: Vec<u64> = read_stream(&pool, &ours, 0, 100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|event| event.version)
+        .collect();
+    assert!(!marked);
+    assert!(markers.is_empty());
+    assert!(
+        versions.is_empty(),
+        "the stream holds versions {versions:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_refused_without_a_transaction_writes_none_of_its_events() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let ours = book("dune");
+    let theirs = book("emma");
+    let batch = [pages(1), pages(2), pages(3)];
+
+    let mut other = pool.begin().await.unwrap();
+    append(
+        &mut other,
+        &theirs,
+        Expected::NoStream,
+        std::slice::from_ref(&batch[1]),
+    )
+    .await
+    .unwrap();
+    let appending = tokio::spawn({
+        let pool = pool.clone();
+        let ours = ours.clone();
+        let batch = batch.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            append(&mut conn, &ours, Expected::NoStream, &batch).await
+        }
+    });
+    someone_waits_for_a_row_lock(&pool).await;
+    other.commit().await.unwrap();
+    let appended = within("the append to end", appending).await.unwrap();
+
+    assert!(matches!(appended, Err(AppendError::EventIdReused(id)) if id == batch[1].id));
+    assert!(read_stream(&pool, &ours, 0, 100).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_in_a_repeatable_read_transaction_that_lost_its_place_answers_the_database_error_at_once()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SELECT 1")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    append_committed(&pool, &stream, Expected::NoStream, &[pages(1)])
+        .await
+        .unwrap();
+    let appended = append(&mut tx, &stream, Expected::Any, &[pages(2), pages(3)]).await;
+    let usable = sqlx::query("SELECT 1").execute(&mut *tx).await.is_ok();
+    tx.commit().await.unwrap();
+
+    assert!(matches!(
+        appended,
+        Err(AppendError::Database(sqlx::Error::Database(ref error)))
+            if error.code().as_deref() == Some("23505")
+    ));
+    assert!(usable);
+    assert_eq!(total(&everything(&pool).await), [1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_event_in_a_repeatable_read_transaction_that_lost_its_place_aborts_the_transaction() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SELECT 1")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    append_committed(&pool, &stream, Expected::NoStream, &[pages(1)])
+        .await
+        .unwrap();
+    let appended = append(&mut tx, &stream, Expected::Any, &[pages(2)]).await;
+    let usable = sqlx::query("SELECT 1").execute(&mut *tx).await.is_ok();
+    tx.rollback().await.unwrap();
+
+    assert!(matches!(
+        appended,
+        Err(AppendError::Database(sqlx::Error::Database(ref error)))
+            if error.code().as_deref() == Some("40001")
+    ));
+    assert!(!usable);
+    assert_eq!(total(&everything(&pool).await), [1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_in_a_serializable_transaction_that_lost_its_place_to_another_leaves_the_transaction_usable()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query("CREATE TABLE marker (name text NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stream = book("dune");
+    let serializable = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE";
+
+    let mut other = pool.begin().await.unwrap();
+    sqlx::raw_sql(serializable)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    append(&mut other, &stream, Expected::Any, &[pages(1), pages(2)])
+        .await
+        .unwrap();
+    let appending = tokio::spawn({
+        let pool = pool.clone();
+        let stream = stream.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::raw_sql(serializable).execute(&mut *tx).await.unwrap();
+            let appended = append(&mut tx, &stream, Expected::Any, &[pages(3), pages(4)]).await;
+            let marked = sqlx::query("INSERT INTO marker (name) VALUES ('after')")
+                .execute(&mut *tx)
+                .await
+                .is_ok();
+            let committed = tx.commit().await.is_ok();
+            (appended, marked, committed)
+        }
+    });
+    someone_waits_for_a_row_lock(&pool).await;
+    other.commit().await.unwrap();
+    let (appended, marked, committed) = within("the append to end", appending).await.unwrap();
+
+    let markers: Vec<String> = sqlx::query_scalar("SELECT name FROM marker")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        appended,
+        Err(AppendError::Database(sqlx::Error::Database(ref error)))
+            if error.code().as_deref() == Some("40001")
+    ));
+    assert!(marked);
+    assert!(committed);
+    assert_eq!(markers, ["after"]);
+    assert_eq!(total(&everything(&pool).await), [1, 2]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_append_of_several_events_without_a_transaction_takes_three_statements() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+    let mut conn = pool.acquire().await.unwrap();
+
+    let (appended, count) = statements_of(append(
+        &mut conn,
+        &stream,
+        Expected::NoStream,
+        &[pages(1), pages(2)],
+    ))
+    .await;
+
+    assert_eq!(appended.unwrap(), Appended::Written { version: 2 });
+    assert_eq!(count, 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_in_a_transaction_begun_outside_sqlx_that_lost_its_place_goes_after_and_leaves_it_usable()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query("CREATE TABLE marker (name text NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stream = book("dune");
+    let taken = book("taken");
+    append_committed(&pool, &taken, Expected::NoStream, &[pages(1)])
+        .await
+        .unwrap();
+
+    let mut first = pool.begin().await.unwrap();
+    append(&mut first, &stream, Expected::Any, &[pages(1)])
+        .await
+        .unwrap();
+    let second = tokio::spawn({
+        let pool = pool.clone();
+        let stream = stream.clone();
+        let taken = taken.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            sqlx::raw_sql("BEGIN").execute(&mut *conn).await.unwrap();
+            let appended = append(&mut conn, &stream, Expected::Any, &[pages(7), pages(8)]).await;
+            let conflicted =
+                append(&mut conn, &taken, Expected::NoStream, &[pages(5), pages(6)]).await;
+            let held = holds_the_savepoint_of_an_append(&mut conn).await;
+            let marked = sqlx::query("INSERT INTO marker (name) VALUES ('after')")
+                .execute(&mut *conn)
+                .await
+                .is_ok();
+            sqlx::raw_sql("COMMIT").execute(&mut *conn).await.unwrap();
+            (appended, conflicted, held, marked)
+        }
+    });
+    someone_waits_for_a_row_lock(&pool).await;
+    first.commit().await.unwrap();
+    let (appended, conflicted, held, marked) =
+        within("the second append to end", second).await.unwrap();
+
+    let markers: Vec<String> = sqlx::query_scalar("SELECT name FROM marker")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(appended.unwrap(), Appended::Written { version: 3 });
+    assert!(matches!(conflicted, Err(AppendError::Conflict { .. })));
+    assert!(!held);
+    assert!(marked);
+    assert_eq!(markers, ["after"]);
+    assert_eq!(
+        total(&read_stream(&pool, &stream, 0, 100).await.unwrap()),
+        [1, 7, 8]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_whose_append_was_dropped_after_its_insert_is_whole_when_the_caller_commits() {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::raw_sql(
+        "CREATE TABLE marker (name text NOT NULL); \
+         CREATE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql AS \
+           $$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$; \
+         CREATE TRIGGER slow_insert AFTER INSERT ON outlast_event \
+           FOR EACH STATEMENT EXECUTE FUNCTION slow_insert()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let stream = book("dune");
+
+    let mut tx = pool.begin().await.unwrap();
+    mark(&mut tx, "before").await;
+    let batch = [pages(1), pages(2), pages(3)];
+    tokio::select! {
+        _ = append(&mut tx, &stream, Expected::NoStream, &batch) => {
+            panic!("the append ended before it was dropped")
+        }
+        _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+    }
+    let held = holds_the_savepoint_of_an_append(&mut tx).await;
+    mark(&mut tx, "after").await;
+    tx.commit().await.unwrap();
+
+    let mut markers: Vec<String> = sqlx::query_scalar("SELECT name FROM marker")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    markers.sort();
+    let versions: Vec<u64> = read_stream(&pool, &stream, 0, 100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|event| event.version)
+        .collect();
+    assert!(held);
+    assert_eq!(markers, ["after", "before"]);
+    assert_eq!(versions, [1, 2, 3]);
 }

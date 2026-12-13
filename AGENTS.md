@@ -4,6 +4,41 @@ Rules for agents that work in this repository or review a change to it. People f
 
 outlast is a library. It runs inside the services of its users, in their transactions, in processes that can stop at any time. What [outlast/GUARANTEES.md](outlast/GUARANTEES.md) promises is the product, and [outlast/LIMITS.md](outlast/LIMITS.md) says where it stops.
 
+## Direction
+
+outlast is to be the library that a team building an event-driven system reaches for whenever it needs one: the outbox, the inbox, deadlines, sagas, the event store and projections, trusted around the world for work that has to survive retries, restarts and concurrent workers. A developer adopts one part with PostgreSQL, sqlx and Tokio, keeps their own transaction, and knows exactly what happens when a process stops.
+
+The aim is to be ten times better than the best tool for each part, and verified ten times better, not claimed. The tools to beat today:
+
+| Part | Best players |
+| --- | --- |
+| Outbox | Debezium with its outbox router, the outboxes of MassTransit and NServiceBus, Watermill |
+| Jobs and deadlines on PostgreSQL | River, Oban, pgmq |
+| Sagas and durable workflows | Temporal, Restate, the sagas of MassTransit and NServiceBus |
+| Event store and projections | KurrentDB (EventStoreDB), Marten, Axon |
+| In Rust | obix, eventastic, outbox-core |
+
+Ten times better is counted on what a user feels: statements and round trips for each operation, throughput and p99 under the same load on the same machine, the time from `cargo add` to a first message sent, the processes and servers to run beside the database (none), and how exactly a document says what happens on a crash, each with a test. Ten times better is the sum of what a user gains, not one measure alone: five times easier to adopt and five times faster count together as ten. No single measure has to reach ten times, and none of them may be bought with correctness. A claim of a number names the benchmark that shows it.
+
+A change is verified ten times better only after three steps:
+
+1. Check that it was built right: its tests, its benchmark against the best player on the same machine, and a review.
+2. Decide whether it is worth putting out into the world: it serves users of event-driven systems beyond the case that started it, and its gain is worth its cost to maintain and to operate.
+3. Drop it when it is not. A change that fails step 1 or 2 is not merged, and the branch is closed with the reason written in its pull request or issue.
+
+When work hits a bottleneck or a hard problem, read this section again before choosing a way out. Ask how the best player for that part solves it, and what solution would be verified ten times better on the measures above without giving up correctness.
+
+Demanding systems, such as payment software, drive its failure scenarios and its tests. It stays useful to teams that build any other kind of system.
+
+| Goal | How to choose between solutions |
+| --- | --- |
+| Earn trust | Every public guarantee has a test. Each document says where a guarantee stops and what the caller must do there. |
+| Make it faster with little effort | Remove round trips, copies and lock time that are not needed first. Compare p50, p95 and p99 under the same load. |
+| Keep adoption simple | Prefer a small change behind the API that exists. A new feature solves a problem that keeps coming back and is worth its dependencies and its cost to operate. |
+| Keep responsibilities clear | outlast owns the mechanics of transactions and delivery. The application owns its business identities, its accounting, its compensation and the contracts of its messages. |
+
+When goals conflict, correctness comes first. Among options that are equally safe, take the smallest change that is easy to maintain and has a benefit you can measure.
+
 ## Work
 
 - `make verify` is the gate that CI runs. `make verify STEPS="fmt clippy"` runs a subset. The tests start PostgreSQL in a container, so Docker must run. When the Docker socket is not found, set `DOCKER_HOST` from `docker context inspect`.

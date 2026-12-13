@@ -134,13 +134,10 @@ impl<T: Transport> Dispatcher<T> {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "outlast sqlite outbox step failed");
-                    if stopping {
-                        return;
-                    }
                     Vec::new()
                 }
             };
-            if stopping && finished.is_empty() {
+            if stopping {
                 return;
             }
             if claimed.is_empty() {

@@ -6,7 +6,21 @@ outlast is a library. It runs inside the services of its users, in their transac
 
 ## Direction
 
-outlast is to be a Rust library that teams around the world trust for work that has to survive retries, restarts and concurrent workers. A developer adopts one part with PostgreSQL, sqlx and Tokio, keeps their own transaction, and knows exactly what happens when a process stops.
+outlast is to be the library that a team building an event-driven system reaches for whenever it needs one: the outbox, the inbox, deadlines, sagas, the event store and projections, trusted around the world for work that has to survive retries, restarts and concurrent workers. A developer adopts one part with PostgreSQL, sqlx and Tokio, keeps their own transaction, and knows exactly what happens when a process stops.
+
+The aim is to be ten times better than the best tool for each part, measured, not claimed. The tools to beat today:
+
+| Part | Best players |
+| --- | --- |
+| Outbox | Debezium with its outbox router, the outboxes of MassTransit and NServiceBus, Watermill |
+| Jobs and deadlines on PostgreSQL | River, Oban, pgmq |
+| Sagas and durable workflows | Temporal, Restate, the sagas of MassTransit and NServiceBus |
+| Event store and projections | KurrentDB (EventStoreDB), Marten, Axon |
+| In Rust | obix, eventastic, outbox-core |
+
+Ten times better is counted on what a user feels: statements and round trips for each operation, throughput and p99 under the same load on the same machine, the time from `cargo add` to a first message sent, the processes and servers to run beside the database (none), and how exactly a document says what happens on a crash, each with a test. A claim of a number names the benchmark that shows it.
+
+When work hits a bottleneck or a hard problem, read this section again before choosing a way out. Ask how the best player for that part solves it, and what solution would be ten times better on the measures above without giving up correctness.
 
 Demanding systems, such as payment software, drive its failure scenarios and its tests. It stays useful to teams that build any other kind of system.
 

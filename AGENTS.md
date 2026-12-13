@@ -4,6 +4,21 @@ Rules for agents that work in this repository or review a change to it. People f
 
 outlast is a library. It runs inside the services of its users, in their transactions, in processes that can stop at any time. What [outlast/GUARANTEES.md](outlast/GUARANTEES.md) promises is the product, and [outlast/LIMITS.md](outlast/LIMITS.md) says where it stops.
 
+## Direction
+
+outlast is to be a Rust library that teams around the world trust for work that has to survive retries, restarts and concurrent workers. A developer adopts one part with PostgreSQL, sqlx and Tokio, keeps their own transaction, and knows exactly what happens when a process stops.
+
+Demanding systems, such as payment software, drive its failure scenarios and its tests. It stays useful to teams that build any other kind of system.
+
+| Goal | How to choose between solutions |
+| --- | --- |
+| Earn trust | Every public guarantee has a test. Each document says where a guarantee stops and what the caller must do there. |
+| Make it faster with little effort | Remove round trips, copies and lock time that are not needed first. Compare p50, p95 and p99 under the same load. |
+| Keep adoption simple | Prefer a small change behind the API that exists. A new feature solves a problem that keeps coming back and is worth its dependencies and its cost to operate. |
+| Keep responsibilities clear | outlast owns the mechanics of transactions and delivery. The application owns its business identities, its accounting, its compensation and the contracts of its messages. |
+
+When goals conflict, correctness comes first. Among options that are equally safe, take the smallest change that is easy to maintain and has a benefit you can measure.
+
 ## Work
 
 - `make verify` is the gate that CI runs. `make verify STEPS="fmt clippy"` runs a subset. The tests start PostgreSQL in a container, so Docker must run. When the Docker socket is not found, set `DOCKER_HOST` from `docker context inspect`.

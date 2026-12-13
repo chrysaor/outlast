@@ -25,6 +25,7 @@ A transactional outbox in PostgreSQL. You publish a message in the transaction t
 - A message that never succeeds blocks its key until you `cancel` it. The outbox has no limit on attempts and no dead-letter table, and a cancelled message is gone: keep your own record of it. `last_error` and `attempts` in the table show the cause.
 - A cancelled message may have reached the receiver in a send that failed before.
 - Two transactions that publish for the same two keys in opposite orders can deadlock, as with any two row locks. PostgreSQL aborts one of them.
+- A notify of `Notifier` can be lost, for example while the connection of `wake_on_notify` is cut. The message is then sent at the next poll.
 
 ## Use it
 
@@ -80,6 +81,32 @@ async fn create_tables(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
 `run` sends as many messages at the same time as `DispatcherConfig::concurrency` says, each of another key, on the task that called it. It deletes the messages it sent, stores the retries of the ones that failed and takes the next ones in one transaction, so a dispatcher that sends many messages commits far less often than once for each. One dispatcher with a `concurrency` of 16 does the work of 16 dispatchers with fewer commits.
 
 A dispatcher that finds nothing asks again after `DispatcherConfig::poll_interval`. To send a message without that wait, take `Dispatcher::wake` before the dispatcher moves into its task and call `Wake::wake` after the transaction that published has committed. It reaches the dispatcher of this process only.
+
+To wake dispatchers in other processes, run `wake_on_notify` beside each dispatcher and call `Notifier::notify` after the transaction that published has committed. Polling stays on, so `poll_interval` can grow to seconds, which lowers the load of idle dispatchers on the database, while a new message still goes out within milliseconds:
+
+```rust,no_run
+use std::future::Future;
+
+use outlast::outbox::{self, Dispatcher, DispatcherConfig, Notifier, Transport};
+use sqlx::PgPool;
+
+async fn run_listening<T: Transport>(pool: PgPool, transport: T, shutdown: impl Future<Output = ()> + Clone) {
+    let dispatcher = Dispatcher::new(pool.clone(), transport, DispatcherConfig::default());
+    let listening = outbox::wake_on_notify(&pool, dispatcher.wake(), shutdown.clone());
+    let running = dispatcher.run(shutdown);
+    let (listened, ()) = tokio::join!(listening, running);
+    listened.expect("LISTEN is supported");
+}
+
+async fn charge(pool: &PgPool, notifier: &Notifier, wallet: &str) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    outbox::publish(&mut *tx, wallet, "wallet-charged", &1).await?;
+    tx.commit().await?;
+    notifier.notify().await
+}
+```
+
+The notify goes out on its own connection after your commit, never in your transaction: a `NOTIFY` in the publishing transaction takes a lock at commit that every notifying transaction of the database waits for, which cost 30% or more of publish throughput in `outlast-bench`. Calls of `Notifier::notify` that come while one is sent fold into one more notify.
 
 `run_once` takes and sends at most one message and returns its `Outcome`. Use it in tests to drive a dispatcher one step at a time.
 

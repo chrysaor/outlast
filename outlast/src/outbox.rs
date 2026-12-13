@@ -11,6 +11,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sqlx::postgres::PgListener;
 use sqlx::types::Json;
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
@@ -275,6 +276,105 @@ impl Wake {
     /// a dispatcher that is busy, or telling it twice, costs nothing.
     pub fn wake(&self) {
         self.0.notify_one();
+    }
+}
+
+/// The channel that [`Notifier`] notifies and [`wake_on_notify`] listens on.
+pub const CHANNEL: &str = "outlast_outbox";
+
+/// Wakes a dispatcher through `wake` each time a [`Notifier`] in any process
+/// notifies, until `shutdown` completes.
+///
+/// It holds one connection of `pool` for `LISTEN` while it runs. Polling
+/// goes on beside it, so a notify only shortens the wait: a notify that is
+/// lost, such as one sent while the connection is cut and opened again, is
+/// found at the next poll. After a cut it wakes the dispatcher once, then
+/// listens again.
+///
+/// # Errors
+///
+/// Returns the error of the first `LISTEN`, for example behind a connection
+/// pooler that does not support it. Errors after that are retried.
+pub async fn wake_on_notify(
+    pool: &PgPool,
+    wake: Wake,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), sqlx::Error> {
+    let mut listener = PgListener::connect_with(pool).await?;
+    listener.listen(CHANNEL).await?;
+    let mut shutdown = pin!(shutdown);
+    loop {
+        let heard = tokio::select! {
+            biased;
+            () = &mut shutdown => return Ok(()),
+            heard = listener.try_recv() => heard,
+        };
+        wake.wake();
+        if heard.is_err() {
+            tokio::select! {
+                biased;
+                () = &mut shutdown => return Ok(()),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    }
+}
+
+/// Tells the dispatchers that run [`wake_on_notify`], in any process, to
+/// look for messages now.
+///
+/// Call [`Notifier::notify`] after the transaction that published has
+/// committed. Calls that come while a notify is being sent are folded into
+/// one more notify, so a burst of publishes sends few. Every clone shares
+/// this folding.
+#[derive(Clone, Debug)]
+pub struct Notifier {
+    pool: PgPool,
+    folding: std::sync::Arc<Folding>,
+}
+
+#[derive(Debug, Default)]
+struct Folding {
+    sending: tokio::sync::Mutex<()>,
+    again: std::sync::atomic::AtomicBool,
+}
+
+impl Notifier {
+    /// A notifier that sends on a connection of `pool`, outside any
+    /// transaction of the caller.
+    pub fn new(pool: PgPool) -> Notifier {
+        Notifier {
+            pool,
+            folding: std::sync::Arc::default(),
+        }
+    }
+
+    /// Makes sure a notify is sent after this call began. It returns at
+    /// once when another call is sending and will send again for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the notify it sent. A notify that is not sent,
+    /// because of an error or a dropped future, only delays the message to
+    /// the next poll.
+    pub async fn notify(&self) -> Result<(), sqlx::Error> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.folding.again.store(true, SeqCst);
+        loop {
+            let Ok(sending) = self.folding.sending.try_lock() else {
+                return Ok(());
+            };
+            while self.folding.again.swap(false, SeqCst) {
+                sqlx::query("SELECT pg_notify($1, '')")
+                    .bind(CHANNEL)
+                    .execute(&self.pool)
+                    .await?;
+            }
+            drop(sending);
+            if !self.folding.again.load(SeqCst) {
+                return Ok(());
+            }
+        }
     }
 }
 

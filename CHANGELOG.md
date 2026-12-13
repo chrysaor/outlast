@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `outbox::wake_on_notify` and `outbox::Notifier` wake dispatchers in other processes with `LISTEN/NOTIFY` after a publish commits, so a message no longer waits for `poll_interval`. Opt-in: polling stays the default and goes on beside it. In `outlast-bench` the p99 from publish to send on a trickle fell from about 500 ms to about 15 ms. `outbox::CHANNEL` names the channel.
+
 ### Fixed
 
 - `events::append` of several events writes all of them or none. When another transaction committed one of the event ids of the batch while the append waited for it, the append wrote the other events, answered `AppendError::Database`, and a caller that committed anyway stored a stream with a gap in its versions. It now inserts the batch in one statement without `ON CONFLICT`, under a savepoint. On a unique violation it rolls back to the savepoint and reads again, answers `AppendError::EventIdReused`, and the caller can commit its other writes. A batch is also whole when the future of `append` is dropped between two statements and outside a transaction, where some of its events could stay before. An append of several events in a transaction takes four statements, one more than before, and a subtransaction, and each conflict of a batch leaves a unique violation in the log of the server. Without a transaction it takes no savepoint and three statements: outside a transaction that sqlx began it first asks the server whether a transaction block is open, so a transaction begun with a `BEGIN` statement of your own gets the savepoint too.

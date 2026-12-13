@@ -70,6 +70,13 @@ No module moves work it gave up on to another table.
 - The count of panics lives in the process. It starts at 0 with each process and is lost when the process ends, so read it as a rate.
 - `run` returns only when its shutdown future completes. If the task that runs it is cancelled or its runtime stops, nothing in outlast says so: watch the task.
 
+## Waking on notify
+
+- `outbox::wake_on_notify` needs `LISTEN`. PgBouncer in transaction mode and RDS Proxy do not support it: there `wake_on_notify` returns an error, and dispatchers keep polling.
+- It holds one connection of its pool for as long as it runs.
+- A notify is lost when it is sent while no listener is connected, such as during a cut of the connection, and when the future of `Notifier::notify` is dropped or fails. The message waits for the next poll. `tests/outbox.rs`: `a_dispatcher_whose_listening_connection_was_cut_hears_notifies_again`.
+- `Notifier` folds calls only within one process. Each process that publishes sends its own notifies, and each notify wakes every listening dispatcher, which then all poll.
+
 ## One database
 
 - outlast writes into the database of the transaction you pass. A change in another database, a message broker or another service is not part of that transaction.

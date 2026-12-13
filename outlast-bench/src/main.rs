@@ -53,6 +53,7 @@ enum Mode {
     AfterCommit,
     Coalesced,
     FastPoll,
+    Library,
 }
 
 impl Mode {
@@ -64,6 +65,7 @@ impl Mode {
             Mode::AfterCommit => "after-commit",
             Mode::Coalesced => "coalesced",
             Mode::FastPoll => "poll-5ms",
+            Mode::Library => "library",
         }
     }
 }
@@ -161,7 +163,13 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
                 ..DispatcherConfig::default()
             },
         );
-        if notify {
+        if mode == Mode::Library {
+            let pool = db.pool().await;
+            let wake = dispatcher.wake();
+            listeners.push(tokio::spawn(async move {
+                let _ = outbox::wake_on_notify(&pool, wake, std::future::pending()).await;
+            }));
+        } else if notify {
             let wake = dispatcher.wake();
             let mut listener = PgListener::connect_with(&db.pool().await).await.unwrap();
             listener.listen("outlast_outbox").await.unwrap();
@@ -187,10 +195,12 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
     finished.as_mut().enable();
     let started = Instant::now();
     let notifier = Notifier::start(db.pool().await);
+    let library = outbox::Notifier::new(db.pool().await);
     let mut producers = Vec::new();
     for p in 0..load.producers {
         let pool = pool.clone();
         let notifier = notifier.clone();
+        let library = library.clone();
         let each = load.each;
         let pause = load.pause;
         producers.push(tokio::spawn(async move {
@@ -204,6 +214,7 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
                             .unwrap();
                     }
                     Mode::Coalesced => notifier.wake(),
+                    Mode::Library => library.notify().await.unwrap(),
                     _ => {}
                 }
                 if !pause.is_zero() {
@@ -279,6 +290,7 @@ async fn main() {
         .unwrap();
     let modes = [
         Mode::Poll,
+        Mode::Library,
         Mode::FastPoll,
         Mode::Coalesced,
         Mode::AfterCommit,

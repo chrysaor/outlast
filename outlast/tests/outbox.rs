@@ -1139,3 +1139,144 @@ async fn a_dispatcher_that_never_runs_out_of_messages_still_shuts_down() {
     assert!(left > 0, "the dispatcher sent everything before it stopped");
     assert_eq!(left as usize + lanes.sent().len(), 2000);
 }
+
+struct Listening {
+    stop: tokio::sync::oneshot::Sender<()>,
+    ran: tokio::task::JoinHandle<Result<(), sqlx::Error>>,
+}
+
+impl Listening {
+    fn start(pool: PgPool, wake: outlast::outbox::Wake) -> Listening {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let ran = tokio::spawn(async move {
+            outlast::outbox::wake_on_notify(&pool, wake, async {
+                let _ = stopped.await;
+            })
+            .await
+        });
+        Listening { stop, ran }
+    }
+
+    async fn shut_down(self) {
+        self.stop.send(()).unwrap();
+        within("the listener to shut down", self.ran)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+async fn listeners(pool: &PgPool) -> Vec<i32> {
+    sqlx::query_scalar(
+        "SELECT pid FROM pg_stat_activity WHERE query LIKE 'LISTEN %' AND pid <> pg_backend_pid()",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dispatcher_that_listens_sends_a_message_notified_by_another_process_without_waiting_for_its_poll_interval()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let lanes = Lanes::taking(Duration::ZERO);
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        lanes.clone(),
+        sending_at_once(2, Duration::from_secs(3600)),
+    );
+    let listening = Listening::start(db.pool().await, dispatcher.wake());
+    let running = Running::start(dispatcher);
+    eventually("the dispatcher to listen", || async {
+        (!listeners(&pool).await.is_empty()).then_some(())
+    })
+    .await;
+
+    let elsewhere = db.pool().await;
+    publish(&elsewhere, "wallet-1", "note", "0:0")
+        .await
+        .unwrap();
+    outlast::outbox::Notifier::new(elsewhere)
+        .notify()
+        .await
+        .unwrap();
+
+    eventually("the notified dispatcher to send the message", || async {
+        (lanes.sent().len() == 1).then_some(())
+    })
+    .await;
+    listening.shut_down().await;
+    running.shut_down().await;
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dispatcher_whose_listening_connection_was_cut_hears_notifies_again() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let lanes = Lanes::taking(Duration::ZERO);
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        lanes.clone(),
+        sending_at_once(2, Duration::from_secs(3600)),
+    );
+    let listening = Listening::start(db.pool().await, dispatcher.wake());
+    let running = Running::start(dispatcher);
+    let first = eventually("the dispatcher to listen", || async {
+        listeners(&pool).await.pop()
+    })
+    .await;
+
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(first)
+        .execute(&pool)
+        .await
+        .unwrap();
+    eventually("the dispatcher to listen on a new connection", || async {
+        listeners(&pool).await.into_iter().find(|pid| *pid != first)
+    })
+    .await;
+
+    let elsewhere = db.pool().await;
+    publish(&elsewhere, "wallet-1", "note", "0:0")
+        .await
+        .unwrap();
+    outlast::outbox::Notifier::new(elsewhere)
+        .notify()
+        .await
+        .unwrap();
+
+    eventually(
+        "the dispatcher to send the message notified after the cut",
+        || async { (lanes.sent().len() == 1).then_some(()) },
+    )
+    .await;
+    listening.shut_down().await;
+    running.shut_down().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn notifies_from_many_tasks_at_once_all_return_and_reach_a_listener() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener.listen("outlast_outbox").await.unwrap();
+    let notifier = outlast::outbox::Notifier::new(db.pool().await);
+
+    let mut notifying = JoinSet::new();
+    for _ in 0..50 {
+        let notifier = notifier.clone();
+        notifying.spawn(async move { notifier.notify().await });
+    }
+    while let Some(done) = notifying.join_next().await {
+        done.unwrap().unwrap();
+    }
+
+    let heard = within("a notify to reach the listener", listener.recv())
+        .await
+        .unwrap();
+    assert_eq!(heard.channel(), "outlast_outbox");
+}

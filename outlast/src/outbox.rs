@@ -272,6 +272,16 @@ impl Default for DispatcherConfig {
 pub struct Wake(std::sync::Arc<tokio::sync::Notify>);
 
 impl Wake {
+    #[cfg(feature = "sqlite")]
+    pub(crate) fn new() -> Wake {
+        Wake(std::sync::Arc::default())
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub(crate) async fn notified(&self) {
+        self.0.notified().await;
+    }
+
     /// Call it after the transaction that published has committed. Telling
     /// a dispatcher that is busy, or telling it twice, costs nothing.
     pub fn wake(&self) {

@@ -18,6 +18,7 @@ deadline = ["dep:serde", "dep:serde_json", "dep:sqlx", "dep:tokio", "dep:tracing
 saga = ["outbox", "inbox", "deadline"]
 events = ["dep:serde", "dep:serde_json", "dep:sqlx", "dep:time", "dep:uuid", "sqlx/json", "sqlx/time"]
 projection = ["events", "dep:tokio", "dep:tracing"]
+sqlite = ["outbox", "sqlx/sqlite"]
 failpoints = ["outbox", "dep:fail-parallel", "fail-parallel/failpoints"]
 
 [dependencies]
@@ -40,6 +41,10 @@ tracing = { workspace = true }
 [[test]]
 name = "outbox"
 required-features = ["outbox"]
+
+[[test]]
+name = "sqlite_outbox"
+required-features = ["sqlite"]
 
 [[test]]
 name = "outbox_failpoints"

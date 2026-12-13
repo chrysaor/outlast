@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-outlast = { path = "../outlast" }
+outlast = { path = "../outlast", features = ["sqlite"] }
 outlast-testkit = { path = "../outlast-testkit" }
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["json"] }

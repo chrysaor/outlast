@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The feature `sqlite` and `outlast::sqlite::outbox`: the outbox for an application whose data is in one SQLite database, with `publish` in the caller's transaction and a `Dispatcher` that shares `Transport`, `Message`, `Outcome` and `DispatcherConfig` with the PostgreSQL outbox. Its tests need no Docker. On a laptop a burst of eight publishers sent about 5700 messages a second with a p99 under 2 ms from publish to send, using `Dispatcher::wake` after each commit.
 - `outbox::wake_on_notify` and `outbox::Notifier` wake dispatchers in other processes with `LISTEN/NOTIFY` after a publish commits, so a message no longer waits for `poll_interval`. Opt-in: polling stays the default and goes on beside it. On the Bench runner the p99 from publish to send fell from about 500 ms to about 4 ms on a trickle and from about 300 ms to about 11 ms on a burst, for about 8% of publish throughput on the burst. `outbox::CHANNEL` names the channel.
 
 ### Fixed

@@ -70,6 +70,14 @@ No module moves work it gave up on to another table.
 - The count of panics lives in the process. It starts at 0 with each process and is lost when the process ends, so read it as a rate.
 - `run` returns only when its shutdown future completes. If the task that runs it is cancelled or its runtime stops, nothing in outlast says so: watch the task.
 
+## SQLite
+
+- The feature `sqlite` covers the outbox only. The inbox, deadlines, sagas, events and projections need PostgreSQL.
+- One process. SQLite over a network file system is not safe, so publishers and dispatchers share one machine.
+- SQLite does not queue writers fairly. With a pool of many connections that write, a dispatcher can wait seconds behind publishers in the busy handler. Open the pool that writes with one connection.
+- Times are `unixepoch('subsec')` of each statement, from the clock of the machine.
+- The feature builds SQLite from source through `libsqlite3-sys`, which needs a C compiler.
+
 ## Waking on notify
 
 - `outbox::wake_on_notify` needs `LISTEN`. PgBouncer in transaction mode and RDS Proxy do not support it: there `wake_on_notify` returns an error, and dispatchers keep polling.

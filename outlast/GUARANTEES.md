@@ -42,6 +42,21 @@ The paths of the tests are relative to the `outlast` directory of the repository
 | The message id you give `receive` and `deliver` | A repeat is found only by its id, and `deliver` keeps one record for each kind of saga, not for each instance | Use the id the sender stored with the message, such as the one `outlast::outbox::publish` returned. A new id for each arrival makes every repeat a first message. One id given to two instances of a kind reaches only the first |
 | The id of a `NewEvent` | The cause of an event can arrive twice | Derive the id from the cause with `NewEvent::with_id`. The store keeps one event for each id |
 
+## SQLite outbox
+
+The outbox of the feature `sqlite`, in `outlast::sqlite::outbox`. Its tests run on SQLite in memory and need no Docker.
+
+| Guarantee | How | Test |
+| --- | --- | --- |
+| A message exists when the transaction that published it commits, and never when it rolls back | Your transaction | `tests/sqlite_outbox.rs`: `publishing_commits_and_rolls_back_with_the_callers_transaction` |
+| A message carries the id that `publish` returned and is deleted after the transport returned `Ok` | The delete names the lease token | `tests/sqlite_outbox.rs`: `a_message_is_sent_with_the_id_it_was_published_with_and_deleted` |
+| A message that fails is retried after its delay and holds back only its key | `available_at` and a dispatcher that takes only the oldest message of a key | `tests/sqlite_outbox.rs`: `a_failing_message_is_retried_later_and_holds_back_only_its_key` |
+| A dispatcher that finishes or fails after its lease was taken over answers `Outcome::Fenced` and changes nothing, so the message stays with its new holder | The lease token | `tests/sqlite_outbox.rs`: `a_dispatcher_that_finishes_after_its_lease_was_taken_over_is_fenced_and_leaves_the_message_to_the_new_holder`, `a_dispatcher_whose_send_fails_after_its_lease_was_taken_over_stores_no_retry` |
+| A dispatcher leaves unknown kinds and the rest of their key | `Transport::kinds` | `tests/sqlite_outbox.rs`: `a_dispatcher_leaves_unknown_kinds_and_the_rest_of_their_key` |
+| `run` sends in commit order per key, outlives a panic of the transport and stops on shutdown | The loop of `run` | `tests/sqlite_outbox.rs`: `a_running_dispatcher_sends_in_commit_order_per_key_outlives_a_panic_and_stops_on_shutdown` |
+| `run` sends as many messages at once as `concurrency` says and never two of one key | A claim takes only the oldest message of each key | `tests/sqlite_outbox.rs`: `a_running_dispatcher_sends_as_many_at_once_as_its_concurrency_and_one_of_a_key` |
+| A dispatcher that is shut down finishes the sends it started and deletes them | The loop of `run` | `tests/sqlite_outbox.rs`: `a_dispatcher_that_is_shut_down_finishes_the_sends_it_started_and_deletes_them` |
+
 ## Outbox
 
 | Guarantee | Relies on | Test |

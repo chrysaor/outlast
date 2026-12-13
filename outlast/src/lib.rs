@@ -1,7 +1,7 @@
 //! Outbox, inbox, deadlines and sagas on PostgreSQL, for services that run
 //! as several processes that can stop at any time.
 //!
-//! Each part is a module behind a feature of the same name. Every feature is on by default.
+//! Each part is a module behind a feature of the same name. Every feature but `sqlite` and `failpoints` is on by default.
 //!
 //! | Feature | Module | What it does |
 //! | --- | --- | --- |
@@ -11,11 +11,13 @@
 //! | `saga` | [`saga`] | Runs state machines whose steps each commit in one transaction with their messages and deadline. |
 //! | `events` | [`events`] | Appends events to streams in your transaction and reads every event in an order that never skips one. |
 //! | `projection` | [`projection`] | Follows every event for a named read model, with its position in the transaction of the rows and a lease. |
+//! | `sqlite` | [`sqlite`] | The outbox on one SQLite database, for an application that keeps its data there. Off by default. |
 //! | `projection` | [`relay`] | Follows every event for a named relay and delivers it to the outside at least once, with no connection held while it delivers. |
 //!
 //! The tables come from the `MIGRATIONS` of each module. [`migrations`]
 //! returns those of every module the features turn on, in the order they
-//! apply: outbox, inbox, deadline, saga, events, projection.
+//! apply: outbox, inbox, deadline, saga, events, projection. The SQLite
+//! outbox has its own, `sqlite::outbox::MIGRATIONS`.
 #![warn(missing_docs)]
 
 mod worker;
@@ -36,6 +38,8 @@ pub mod projection;
 pub mod relay;
 #[cfg(feature = "saga")]
 pub mod saga;
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
 
 /// The SQL that creates the tables of every module the features turn on, in
 /// the order outbox, inbox, deadline, saga, events, projection, and in each module oldest

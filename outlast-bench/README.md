@@ -24,4 +24,6 @@ Benchmarks of outlast against the measures in the Direction section of [AGENTS.m
 | library | `outbox::wake_on_notify` beside each dispatcher, and `outbox::Notifier::notify` after each commit |
 | coalesced | The producer asks a task of its process to notify, which keeps at most one notify in flight |
 
+`cargo run --release -p outlast-bench --bin sqlite` runs the same loads on the SQLite outbox of the feature `sqlite`, in temporary files, with polling alone and with `Dispatcher::wake` after each commit. It needs no Docker.
+
 The [Bench workflow](../.github/workflows/bench.yml) runs it on a GitHub runner by hand, so that numbers come from a machine with nothing else on it. Compare numbers only within one run.

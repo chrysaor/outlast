@@ -36,7 +36,8 @@ jobs:
         run: |
           if [ "$LOAD_INPUT" != all ]; then export LOAD="$LOAD_INPUT"; fi
           nproc
-          cargo run --release -p outlast-bench | tee bench.txt
+          cargo run --release -p outlast-bench --bin outlast-bench | tee bench.txt
+          cargo run --release -p outlast-bench --bin sqlite | tee -a bench.txt
           {
             echo '```'
             cat bench.txt

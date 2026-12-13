@@ -31,7 +31,10 @@ const RELEASE: &str = "RELEASE SAVEPOINT outlast_append";
 
 const UNDO: &str = "ROLLBACK TO SAVEPOINT outlast_append; RELEASE SAVEPOINT outlast_append";
 
-const ABORTED_TRANSACTION: &str = "25P02";
+// Sent alone, with no arguments, so that it goes by the simple query
+// protocol: there the transaction of a statement outside a transaction block
+// starts at the time of the statement, and the two are equal.
+const IN_BLOCK: &str = "SELECT statement_timestamp() <> transaction_timestamp()";
 
 const UNIQUE_VIOLATION: &str = "23505";
 
@@ -378,11 +381,10 @@ fn version(stored: i64) -> u64 {
 ///
 /// Call it inside a transaction. Without one, each statement of the append
 /// commits on its own, and the events of one append are still written all
-/// together or not at all. The savepoint of a batch goes only into a
-/// transaction that sqlx began, with `begin` or `begin_with`. In a
-/// transaction begun with a `BEGIN` statement of your own, a batch that
-/// loses its place answers [`AppendError::Database`] with the unique
-/// violation and the transaction is aborted.
+/// together or not at all. Outside a transaction that sqlx began, a batch
+/// first asks the server whether a transaction block is open, so a
+/// transaction begun with a `BEGIN` statement of your own gets the
+/// savepoint too, and no transaction gets none.
 pub async fn append(
     conn: &mut PgConnection,
     stream: &Stream,
@@ -396,20 +398,10 @@ pub async fn append(
     }
     let mut attempt = 0;
     let mut collided: Option<(Seen, sqlx::Error)> = None;
+    let mut in_transaction = None;
     loop {
         attempt += 1;
-        let head = match head(conn, stream, &ids).await {
-            Ok(head) => head,
-            Err(sqlx::Error::Database(error))
-                if error.code().as_deref() == Some(ABORTED_TRANSACTION) =>
-            {
-                return Err(AppendError::Database(match collided {
-                    Some((_, collision)) => collision,
-                    None => sqlx::Error::Database(error),
-                }));
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let head = head(conn, stream, &ids).await?;
         let seen = (head.version, head.repeated, head.used);
         if let Some((before, error)) = collided.take()
             && before == seen
@@ -454,7 +446,14 @@ pub async fn append(
                 });
             }
         } else {
-            let in_transaction = conn.is_in_transaction();
+            let in_transaction = match in_transaction {
+                Some(known) => known,
+                None => {
+                    let known = conn.is_in_transaction() || in_block(conn).await?;
+                    in_transaction = Some(known);
+                    known
+                }
+            };
             match insert_together(conn, in_transaction, stream, order, head.version, events).await?
             {
                 None => {
@@ -469,6 +468,15 @@ pub async fn append(
             return Err(AppendError::Conflict { expected, actual });
         }
     }
+}
+
+/// Whether the connection is inside a transaction block that sqlx did not
+/// begin, such as one begun with a `BEGIN` statement of the caller.
+async fn in_block(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::raw_sql(IN_BLOCK)
+        .fetch_one(&mut *conn)
+        .await?
+        .try_get(0)
 }
 
 async fn insert_together(

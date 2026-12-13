@@ -1013,7 +1013,7 @@ async fn a_batch_in_a_serializable_transaction_that_lost_its_place_to_another_le
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_append_of_several_events_without_a_transaction_takes_two_statements() {
+async fn an_append_of_several_events_without_a_transaction_takes_three_statements() {
     let db = database().await;
     let pool = db.pool().await;
     let stream = book("dune");
@@ -1028,15 +1028,23 @@ async fn an_append_of_several_events_without_a_transaction_takes_two_statements(
     .await;
 
     assert_eq!(appended.unwrap(), Appended::Written { version: 2 });
-    assert_eq!(count, 2);
+    assert_eq!(count, 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_batch_in_a_transaction_begun_outside_sqlx_that_lost_its_place_answers_the_unique_violation()
+async fn a_batch_in_a_transaction_begun_outside_sqlx_that_lost_its_place_goes_after_and_leaves_it_usable()
  {
     let db = database().await;
     let pool = db.pool().await;
+    sqlx::query("CREATE TABLE marker (name text NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
     let stream = book("dune");
+    let taken = book("taken");
+    append_committed(&pool, &taken, Expected::NoStream, &[pages(1)])
+        .await
+        .unwrap();
 
     let mut first = pool.begin().await.unwrap();
     append(&mut first, &stream, Expected::Any, &[pages(1)])
@@ -1045,22 +1053,38 @@ async fn a_batch_in_a_transaction_begun_outside_sqlx_that_lost_its_place_answers
     let second = tokio::spawn({
         let pool = pool.clone();
         let stream = stream.clone();
+        let taken = taken.clone();
         async move {
             let mut conn = pool.acquire().await.unwrap();
             sqlx::raw_sql("BEGIN").execute(&mut *conn).await.unwrap();
             let appended = append(&mut conn, &stream, Expected::Any, &[pages(7), pages(8)]).await;
-            sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
-            appended
+            let conflicted =
+                append(&mut conn, &taken, Expected::NoStream, &[pages(5), pages(6)]).await;
+            let held = holds_the_savepoint_of_an_append(&mut conn).await;
+            let marked = sqlx::query("INSERT INTO marker (name) VALUES ('after')")
+                .execute(&mut *conn)
+                .await
+                .is_ok();
+            sqlx::raw_sql("COMMIT").execute(&mut *conn).await.unwrap();
+            (appended, conflicted, held, marked)
         }
     });
     someone_waits_for_a_row_lock(&pool).await;
     first.commit().await.unwrap();
-    let appended = within("the second append to end", second).await.unwrap();
+    let (appended, conflicted, held, marked) =
+        within("the second append to end", second).await.unwrap();
 
-    assert!(matches!(
-        appended,
-        Err(AppendError::Database(sqlx::Error::Database(ref error)))
-            if error.code().as_deref() == Some("23505")
-    ));
-    assert_eq!(total(&everything(&pool).await), [1]);
+    let markers: Vec<String> = sqlx::query_scalar("SELECT name FROM marker")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(appended.unwrap(), Appended::Written { version: 3 });
+    assert!(matches!(conflicted, Err(AppendError::Conflict { .. })));
+    assert!(!held);
+    assert!(marked);
+    assert_eq!(markers, ["after"]);
+    assert_eq!(
+        total(&read_stream(&pool, &stream, 0, 100).await.unwrap()),
+        [1, 7, 8]
+    );
 }

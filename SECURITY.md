@@ -37,6 +37,7 @@ A guarantee of [GUARANTEES.md](outlast/GUARANTEES.md) that does not hold, such a
 | actionlint on the workflows | the `actionlint` step, job `checks` | Pull request and push to `main` |
 | Secret scanning and push protection of GitHub | the settings of the repository | Every push |
 | Dependabot version updates of cargo and GitHub Actions, grouped, after a release is 5 days old | `.github/dependabot.yml` | Weekly |
+| Dependabot alerts and security updates: a pull request that raises a crate with a published advisory, without the wait of version updates | the settings of the repository | When an advisory is published |
 
 The workflows have `contents: read` only, check out without keeping the token, and pin every action and image by digest. The tools that `make verify` downloads are pinned by version and SHA-256.
 

@@ -25,6 +25,14 @@ const PAGE: u32 = 500;
 
 const ATTEMPTS: u32 = 16;
 
+const SAVEPOINT: &str = "SAVEPOINT outlast_append";
+
+const RELEASE: &str = "RELEASE SAVEPOINT outlast_append";
+
+const UNDO: &str = "ROLLBACK TO SAVEPOINT outlast_append; RELEASE SAVEPOINT outlast_append";
+
+const NO_ACTIVE_TRANSACTION: &str = "25P01";
+
 const READ_STREAM: &str = "SELECT position, transaction_id, stream_kind, stream_id, version, \
                                   event_id, event_type, payload, metadata, recorded_at \
                            FROM outlast_event \
@@ -328,8 +336,18 @@ fn version(stored: i64) -> u64 {
 /// Appends `events` to `stream`, in order, on the caller's transaction, when
 /// the stream is where `expected` says.
 ///
-/// The events commit and roll back with the transaction. An error writes
-/// nothing and leaves the transaction usable.
+/// The events commit and roll back with the transaction, all of them or
+/// none. [`AppendError::Conflict`] and [`AppendError::EventIdReused`] write
+/// nothing and leave the transaction usable, so the caller can commit its
+/// other writes. After [`AppendError::Database`], or when the future is
+/// dropped before it finishes, roll the transaction back: the database may
+/// have aborted it, and some of the events may be written.
+///
+/// One event takes two statements: a read of the stream and an insert. More
+/// than one event are inserted under a savepoint that the append releases
+/// before it returns. When another transaction took a version or an event id
+/// of the batch after the read, the append rolls back to the savepoint and
+/// reads again.
 ///
 /// When another transaction is appending to the same stream and has not
 /// finished, this call waits for it: its commit makes the answer
@@ -339,7 +357,9 @@ fn version(stored: i64) -> u64 {
 /// a row is an [`AppendError::Conflict`] too.
 ///
 /// Call it inside a transaction. Without one, each statement of the append
-/// commits on its own.
+/// commits on its own, and an append of several events that another append
+/// interrupts can leave some of them written, which it reports as
+/// [`AppendError::Database`].
 pub async fn append(
     conn: &mut PgConnection,
     stream: &Stream,
@@ -372,36 +392,55 @@ pub async fn append(
         if !met {
             return Err(AppendError::Conflict { expected, actual });
         }
-        let order = head.transaction.max(head.own_transaction);
-        let Some((first, rest)) = events.split_first() else {
+        if events.is_empty() {
             return Ok(Appended::Written { version: actual });
+        }
+        let order = head.transaction.max(head.own_transaction);
+        let whole = if events.len() == 1 {
+            insert(conn, stream, order, head.version, events).await? == 1
+        } else {
+            insert_together(conn, stream, order, head.version, events).await?
         };
-        if insert(
-            conn,
-            stream,
-            order,
-            head.version,
-            std::slice::from_ref(first),
-        )
-        .await?
-            == 0
-        {
-            if attempt == ATTEMPTS {
-                return Err(AppendError::Conflict { expected, actual });
-            }
-            continue;
+        if whole {
+            return Ok(Appended::Written {
+                version: actual + events.len() as u64,
+            });
         }
-        let written = insert(conn, stream, order, head.version + 1, rest).await?;
-        if usize::try_from(written) != Ok(rest.len()) {
-            return Err(AppendError::Database(sqlx::Error::Protocol(format!(
-                "outlast::events wrote {written} of the {} events that follow the first",
-                rest.len()
-            ))));
+        if attempt == ATTEMPTS {
+            return Err(AppendError::Conflict { expected, actual });
         }
-        return Ok(Appended::Written {
-            version: actual + events.len() as u64,
-        });
     }
+}
+
+async fn insert_together(
+    conn: &mut PgConnection,
+    stream: &Stream,
+    order: i64,
+    after: i64,
+    events: &[NewEvent],
+) -> Result<bool, AppendError> {
+    let saved = match sqlx::raw_sql(SAVEPOINT).execute(&mut *conn).await {
+        Ok(_) => true,
+        Err(sqlx::Error::Database(error))
+            if error.code().as_deref() == Some(NO_ACTIVE_TRANSACTION) =>
+        {
+            false
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let written = insert(conn, stream, order, after, events).await?;
+    let whole = usize::try_from(written) == Ok(events.len());
+    if saved {
+        sqlx::raw_sql(if whole { RELEASE } else { UNDO })
+            .execute(&mut *conn)
+            .await?;
+    } else if !whole && written > 0 {
+        return Err(AppendError::Database(sqlx::Error::Protocol(format!(
+            "outlast::events wrote {written} of {} events outside a transaction",
+            events.len()
+        ))));
+    }
+    Ok(whole)
 }
 
 fn recorded(row: &PgRow) -> Result<Recorded, sqlx::Error> {

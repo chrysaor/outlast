@@ -35,6 +35,7 @@ uuid = { workspace = true, optional = true }
 outlast-testkit = { path = "../outlast-testkit" }
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "test-util"] }
+tracing = { workspace = true }
 
 [[test]]
 name = "outbox"

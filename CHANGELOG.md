@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `events::append` of several events writes all of them or none. When another transaction committed one of the event ids of the batch while the append waited for it, the append wrote the other events, answered `AppendError::Database`, and a caller that committed anyway stored a stream with a gap in its versions. It now inserts the batch under a savepoint, rolls back to it and answers `AppendError::EventIdReused`, and the caller can commit its other writes. An append of several events takes four statements, one more than before, and a subtransaction.
+
+### Changed
+
+- `events::append` of one event takes two statements in place of three: it no longer sends an empty insert after the first event.
+
 ## [0.5.0] - 2026-12-11
 
 ### Added

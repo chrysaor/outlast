@@ -8,7 +8,7 @@ It is a store and nothing more. It has no command bus, no handler registry and n
 
 - `append` writes the events on the connection you pass, so they commit and roll back with the rest of your transaction.
 - Of two transactions that append to one stream at the same expected version, one commits its events and the other gets `AppendError::Conflict`. The second waits for the first, and is written when the first rolls back.
-- An error writes nothing and leaves your transaction usable. A conflict is not a failed statement.
+- An append writes all of its events or none of them. `AppendError::Conflict` and `AppendError::EventIdReused` write nothing and leave your transaction usable, so you can still commit your other writes. A conflict is not a failed statement. This holds when another transaction takes one of the event ids of a batch while the append runs: the append rolls back to a savepoint of its own and answers the error.
 - The store keeps one event for each event id. The same events appended to their stream again answer `Appended::Repeated` and are stored once.
 - `read_stream` returns the events of a stream in the order of their versions, 1, 2, 3 and so on without a gap.
 - `read_all` returns the events of every stream in one order that never changes. A reader that stores the position of the last event it handled and reads on from it sees every committed event once. The events of one stream come in the order of their versions.
@@ -16,9 +16,12 @@ It is a store and nothing more. It has no command bus, no handler registry and n
 
 ## What it does not guarantee
 
+- After `AppendError::Database`, or when the future of `append` is dropped before it finishes, your transaction may be aborted and may hold some of the events. Roll it back.
+- Outside a transaction, each statement of `append` commits on its own. An append of several events that another append interrupts there can leave some of them written, and answers `AppendError::Database`.
 - The order of `read_all` is the order in which the transactions began, not the order in which they committed, and it is not the order of `recorded_at`. An event of a transaction that began before the one that wrote the event before it in its stream comes right after that event. Use it to follow the log, not to tell which of two streams changed first.
 - `read_all` returns only the events of transactions that began before every transaction that is still open in the database server. A transaction that stays open, in any database of that server, holds every reader back until it ends. Keep transactions short, and set `idle_in_transaction_session_timeout`.
 - It has no snapshots. `load` reads a stream from its first event.
+- An append of one event takes two statements, a read of the stream and an insert. An append of several events also takes a savepoint and its release, four statements, and a subtransaction of your transaction. PostgreSQL can slow the snapshots of every session while a transaction holds more than 64 subtransactions that wrote, so keep the appends of several events in one transaction, together with your own savepoints, below that.
 - It does not hand events to consumers, and it keeps no position for a reader. You call `read_all` and store the position.
 - It does not change the format of a stored event. A payload you wrote is the payload you read, so your code must read every format it ever wrote.
 

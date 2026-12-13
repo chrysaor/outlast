@@ -527,3 +527,195 @@ async fn an_append_of_no_events_writes_nothing_and_answers_the_version() {
     assert_eq!(nothing.unwrap(), Appended::Written { version: 1 });
     assert_eq!(total(&everything(&pool).await), [10]);
 }
+
+async fn mark(conn: &mut sqlx::PgConnection, name: &str) {
+    sqlx::query("INSERT INTO marker (name) VALUES ($1)")
+        .bind(name)
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+async fn a_batch_that_shares_an_event_with_an_open_append(
+    other_commits: bool,
+) -> (
+    Result<Appended, AppendError>,
+    Vec<String>,
+    Vec<Recorded>,
+    Vec<Recorded>,
+    [NewEvent; 3],
+) {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query("CREATE TABLE marker (name text NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ours = book("dune");
+    let theirs = book("emma");
+    let batch = [pages(1), pages(2), pages(3)];
+
+    let mut other = pool.begin().await.unwrap();
+    append(
+        &mut other,
+        &theirs,
+        Expected::NoStream,
+        std::slice::from_ref(&batch[1]),
+    )
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    mark(&mut tx, "before").await;
+    let appending = tokio::spawn({
+        let ours = ours.clone();
+        let batch = batch.clone();
+        async move {
+            let appended = append(&mut tx, &ours, Expected::NoStream, &batch).await;
+            (tx, appended)
+        }
+    });
+    someone_waits_for_a_row_lock(&pool).await;
+    if other_commits {
+        other.commit().await.unwrap();
+    } else {
+        other.rollback().await.unwrap();
+    }
+    let (mut tx, appended) = within("the append to end", appending).await.unwrap();
+    mark(&mut tx, "after").await;
+    tx.commit().await.unwrap();
+
+    let markers = sqlx::query_scalar("SELECT name FROM marker ORDER BY name")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let stored_ours = read_stream(&pool, &ours, 0, 100).await.unwrap();
+    let stored_theirs = read_stream(&pool, &theirs, 0, 100).await.unwrap();
+    (appended, markers, stored_ours, stored_theirs, batch)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_refused_for_an_event_another_transaction_committed_writes_none_of_its_events() {
+    let (appended, markers, ours, theirs, batch) =
+        a_batch_that_shares_an_event_with_an_open_append(true).await;
+
+    assert!(matches!(appended, Err(AppendError::EventIdReused(id)) if id == batch[1].id));
+    assert_eq!(markers, ["after", "before"]);
+    assert!(ours.is_empty());
+    assert_eq!(
+        theirs.iter().map(|event| event.id).collect::<Vec<_>>(),
+        [batch[1].id]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_that_waited_for_a_shared_event_that_rolled_back_is_written_whole() {
+    let (appended, markers, ours, theirs, batch) =
+        a_batch_that_shares_an_event_with_an_open_append(false).await;
+
+    assert_eq!(appended.unwrap(), Appended::Written { version: 3 });
+    assert_eq!(markers, ["after", "before"]);
+    assert_eq!(
+        ours.iter()
+            .map(|event| (event.version, event.id))
+            .collect::<Vec<_>>(),
+        batch
+            .iter()
+            .zip(1..)
+            .map(|(event, version)| (version, event.id))
+            .collect::<Vec<_>>()
+    );
+    assert!(theirs.is_empty());
+}
+
+tokio::task_local! {
+    static STATEMENTS: std::sync::Arc<std::sync::atomic::AtomicUsize>;
+}
+
+struct CountStatements;
+
+impl tracing::Subscriber for CountStatements {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "sqlx::query"
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() == "sqlx::query" {
+            let _ = STATEMENTS.try_with(|count| {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+async fn statements_of_an_append(
+    pool: &PgPool,
+    stream: &Stream,
+    expected: Expected,
+    events: &[NewEvent],
+) -> (Appended, usize) {
+    static COUNTING: std::sync::Once = std::sync::Once::new();
+    COUNTING.call_once(|| tracing::subscriber::set_global_default(CountStatements).unwrap());
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut tx = pool.begin().await.unwrap();
+    let appended = STATEMENTS
+        .scope(count.clone(), append(&mut tx, stream, expected, events))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    (appended, count.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_append_of_one_event_takes_two_statements_and_of_several_four() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+
+    let one = statements_of_an_append(&pool, &stream, Expected::NoStream, &[pages(1)]).await;
+    let several = statements_of_an_append(
+        &pool,
+        &stream,
+        Expected::Version(1),
+        &[pages(2), pages(3), pages(4)],
+    )
+    .await;
+    let after = statements_of_an_append(&pool, &stream, Expected::Any, &[pages(5)]).await;
+
+    assert_eq!(one, (Appended::Written { version: 1 }, 2));
+    assert_eq!(several, (Appended::Written { version: 4 }, 4));
+    assert_eq!(after, (Appended::Written { version: 5 }, 2));
+    assert_eq!(total(&everything(&pool).await), [1, 2, 3, 4, 5]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_append_of_several_events_without_a_transaction_is_written() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+    let mut conn = pool.acquire().await.unwrap();
+
+    let first = append(
+        &mut conn,
+        &stream,
+        Expected::NoStream,
+        &[pages(1), pages(2)],
+    )
+    .await;
+    let second = append(&mut conn, &stream, Expected::Version(2), &[pages(3)]).await;
+
+    assert_eq!(first.unwrap(), Appended::Written { version: 2 });
+    assert_eq!(second.unwrap(), Appended::Written { version: 3 });
+    assert_eq!(total(&everything(&pool).await), [1, 2, 3]);
+}

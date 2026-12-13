@@ -90,6 +90,7 @@ No module moves work it gave up on to another table.
 - `outlast_inbox` grows by one row for each message and consumer, and `outlast_saga` by one row for each instance, until you call `forget` and `forget_ended`.
 - `outlast_projection` keeps one row for each name until you call `remove`. The rows of a read model are yours to drop.
 - `outlast_event` only grows. The events module has no snapshots, and `load` reads a stream from its first event.
+- An append of several events takes a subtransaction of the caller's transaction. PostgreSQL keeps 64 subtransactions that wrote for each transaction in shared memory. A transaction with more, its own savepoints included, can slow the snapshots of every session until it ends.
 - A failed deadline stays until you delete it.
 
 ## Throughput
@@ -114,6 +115,7 @@ These limits and assumptions are read from the source. No test shows them.
 - The tests run every transaction at `READ COMMITTED`, and on PostgreSQL 18.7 and no other version. No test runs against a replica or through a failover.
 - No test shows the order of a key breaking when a send outlives its lease. The test of a late dispatcher sends one message twice.
 - No test deadlocks two publishers or two steps.
+- No test drops the future of `append` between its statements. The page of the events module tells the caller to roll the transaction back then.
 - No test builds with `panic = "abort"`.
 - No test panics a transport or a handler that holds a lock of its own, or panics in the middle of a statement on the connection of a handler.
 - No test panics a step of `DeadlineWorker::run` outside its handler. `tests/outbox_failpoints.rs` does it for a dispatcher, and `src/worker/run.rs` for the loop both share.

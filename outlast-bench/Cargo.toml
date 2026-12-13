@@ -1,0 +1,15 @@
+[package]
+name = "outlast-bench"
+description = "Benchmarks of the outlast crate, against the measures of AGENTS.md."
+version = "0.0.0"
+edition.workspace = true
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+outlast = { path = "../outlast" }
+outlast-testkit = { path = "../outlast-testkit" }
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }

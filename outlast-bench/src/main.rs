@@ -54,6 +54,8 @@ enum Mode {
     Coalesced,
     FastPoll,
     Library,
+    Spaced5,
+    Spaced20,
 }
 
 impl Mode {
@@ -66,6 +68,8 @@ impl Mode {
             Mode::Coalesced => "coalesced",
             Mode::FastPoll => "poll-5ms",
             Mode::Library => "library",
+            Mode::Spaced5 => "spaced-5ms",
+            Mode::Spaced20 => "spaced-20ms",
         }
     }
 }
@@ -74,7 +78,7 @@ impl Mode {
 struct Notifier(Arc<tokio::sync::Notify>, Arc<tokio::task::AbortHandle>);
 
 impl Notifier {
-    fn start(pool: PgPool) -> Notifier {
+    fn start(pool: PgPool, gap: Duration) -> Notifier {
         let pending = Arc::new(tokio::sync::Notify::new());
         let waiting = pending.clone();
         let task = tokio::spawn(async move {
@@ -83,6 +87,9 @@ impl Notifier {
                 let _ = sqlx::query("SELECT pg_notify('outlast_outbox', '')")
                     .execute(&pool)
                     .await;
+                if !gap.is_zero() {
+                    tokio::time::sleep(gap).await;
+                }
             }
         });
         Notifier(pending, Arc::new(task.abort_handle()))
@@ -194,7 +201,12 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
     tokio::pin!(finished);
     finished.as_mut().enable();
     let started = Instant::now();
-    let notifier = Notifier::start(db.pool().await);
+    let gap = match mode {
+        Mode::Spaced5 => Duration::from_millis(5),
+        Mode::Spaced20 => Duration::from_millis(20),
+        _ => Duration::ZERO,
+    };
+    let notifier = Notifier::start(db.pool().await, gap);
     let library = outbox::Notifier::new(db.pool().await);
     let mut producers = Vec::new();
     for p in 0..load.producers {
@@ -213,7 +225,7 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
                             .await
                             .unwrap();
                     }
-                    Mode::Coalesced => notifier.wake(),
+                    Mode::Coalesced | Mode::Spaced5 | Mode::Spaced20 => notifier.wake(),
                     Mode::Library => library.notify().await.unwrap(),
                     _ => {}
                 }
@@ -293,6 +305,8 @@ async fn main() {
         Mode::Library,
         Mode::FastPoll,
         Mode::Coalesced,
+        Mode::Spaced5,
+        Mode::Spaced20,
         Mode::AfterCommit,
         Mode::Trigger,
         Mode::TriggerNoWake,

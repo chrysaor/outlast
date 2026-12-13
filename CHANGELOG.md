@@ -8,7 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- `events::append` of several events writes all of them or none. When another transaction committed one of the event ids of the batch while the append waited for it, the append wrote the other events, answered `AppendError::Database`, and a caller that committed anyway stored a stream with a gap in its versions. It now inserts the batch under a savepoint, rolls back to it and answers `AppendError::EventIdReused`, and the caller can commit its other writes. An append of several events takes four statements, one more than before, and a subtransaction.
+- `events::append` of several events writes all of them or none. When another transaction committed one of the event ids of the batch while the append waited for it, the append wrote the other events, answered `AppendError::Database`, and a caller that committed anyway stored a stream with a gap in its versions. It now inserts the batch in one statement without `ON CONFLICT`, under a savepoint. On a unique violation it rolls back to the savepoint and reads again, answers `AppendError::EventIdReused`, and the caller can commit its other writes. A batch is also whole when the future of `append` is dropped between two statements and outside a transaction, where some of its events could stay before. An append of several events takes four statements, one more than before, and a subtransaction, and each conflict of a batch leaves a unique violation in the log of the server.
+- In a `REPEATABLE READ` or `SERIALIZABLE` transaction an append of several events that lost its place answers `AppendError::Database` with the unique violation after one more read, and the transaction stays usable. It answered `AppendError::Database` with a serialization failure.
 
 ### Changed
 

@@ -90,7 +90,9 @@ No module moves work it gave up on to another table.
 - `outlast_inbox` grows by one row for each message and consumer, and `outlast_saga` by one row for each instance, until you call `forget` and `forget_ended`.
 - `outlast_projection` keeps one row for each name until you call `remove`. The rows of a read model are yours to drop.
 - `outlast_event` only grows. The events module has no snapshots, and `load` reads a stream from its first event.
-- An append of several events takes a subtransaction of the caller's transaction. PostgreSQL keeps 64 subtransactions that wrote for each transaction in shared memory. A transaction with more, its own savepoints included, can slow the snapshots of every session until it ends.
+- An append of several events takes a subtransaction of the caller's transaction, with a transaction id of its own. PostgreSQL keeps 64 subtransactions that wrote for each transaction in shared memory. A transaction with more, its own savepoints included, can slow the snapshots of every session until it ends.
+- An append of several events that meets another append fails one insert on a unique violation and reads again. Each such conflict leaves an error line in the log of the server.
+- In a `REPEATABLE READ` or `SERIALIZABLE` transaction an append that lost its place answers `AppendError::Database`, for which `should_retry` is false. A batch answers the unique violation and leaves the transaction usable. One event answers a serialization failure and the transaction is aborted. Retry in a new transaction. `tests/events.rs`: `a_batch_in_a_repeatable_read_transaction_that_lost_its_place_answers_the_database_error_at_once`, `one_event_in_a_repeatable_read_transaction_that_lost_its_place_aborts_the_transaction`.
 - A failed deadline stays until you delete it.
 
 ## Throughput
@@ -112,10 +114,10 @@ What the source says before any measurement:
 These limits and assumptions are read from the source. No test shows them.
 
 - The clock of the database is never moved in a test, forward or back.
-- The tests run every transaction at `READ COMMITTED`, and on PostgreSQL 18.7 and no other version. No test runs against a replica or through a failover.
+- The tests run every transaction at `READ COMMITTED` but two appends of the events module at `REPEATABLE READ`, and on PostgreSQL 18.7 and no other version. No test runs against a replica or through a failover.
 - No test shows the order of a key breaking when a send outlives its lease. The test of a late dispatcher sends one message twice.
 - No test deadlocks two publishers or two steps.
-- No test drops the future of `append` between its statements. The page of the events module tells the caller to roll the transaction back then.
+- The future of `append` is dropped in a test only while its insert waits. No test drops it between the insert and the release of its savepoint, where the batch is whole and a commit keeps it.
 - No test builds with `panic = "abort"`.
 - No test panics a transport or a handler that holds a lock of its own, or panics in the middle of a statement on the connection of a handler.
 - No test panics a step of `DeadlineWorker::run` outside its handler. `tests/outbox_failpoints.rs` does it for a dispatcher, and `src/worker/run.rs` for the loop both share.

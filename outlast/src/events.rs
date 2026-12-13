@@ -33,6 +33,23 @@ const UNDO: &str = "ROLLBACK TO SAVEPOINT outlast_append; RELEASE SAVEPOINT outl
 
 const NO_ACTIVE_TRANSACTION: &str = "25P01";
 
+const UNIQUE_VIOLATION: &str = "23505";
+
+macro_rules! insert_events {
+    () => {
+        "INSERT INTO outlast_event \
+             (stream_kind, stream_id, transaction_id, version, event_id, event_type, payload, metadata) \
+         SELECT $1, $2, $3, $4 + e.ordinal, e.event_id, e.event_type, e.payload, e.metadata \
+         FROM unnest($5::uuid[], $6::text[], $7::jsonb[], $8::jsonb[]) \
+              WITH ORDINALITY AS e(event_id, event_type, payload, metadata, ordinal) \
+         ORDER BY e.ordinal"
+    };
+}
+
+const INSERT: &str = insert_events!();
+
+const INSERT_UNLESS_TAKEN: &str = concat!(insert_events!(), " ON CONFLICT DO NOTHING");
+
 const READ_STREAM: &str = "SELECT position, transaction_id, stream_kind, stream_id, version, \
                                   event_id, event_type, payload, metadata, recorded_at \
                            FROM outlast_event \
@@ -254,6 +271,8 @@ impl From<sqlx::Error> for AppendError {
     }
 }
 
+type Seen = (i64, i64, Option<Uuid>);
+
 struct Head {
     own_transaction: i64,
     version: i64,
@@ -295,6 +314,7 @@ async fn head(conn: &mut PgConnection, stream: &Stream, ids: &[Uuid]) -> Result<
 
 async fn insert(
     conn: &mut PgConnection,
+    sql: &'static str,
     stream: &Stream,
     order: i64,
     after: i64,
@@ -307,25 +327,17 @@ async fn insert(
         .collect();
     let payloads: Vec<&Value> = events.iter().map(|event| &event.payload).collect();
     let metadata: Vec<&Value> = events.iter().map(|event| &event.metadata).collect();
-    let inserted = sqlx::query(
-        "INSERT INTO outlast_event \
-             (stream_kind, stream_id, transaction_id, version, event_id, event_type, payload, metadata) \
-         SELECT $1, $2, $3, $4 + e.ordinal, e.event_id, e.event_type, e.payload, e.metadata \
-         FROM unnest($5::uuid[], $6::text[], $7::jsonb[], $8::jsonb[]) \
-              WITH ORDINALITY AS e(event_id, event_type, payload, metadata, ordinal) \
-         ORDER BY e.ordinal \
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(&stream.kind)
-    .bind(&stream.id)
-    .bind(order)
-    .bind(after)
-    .bind(ids)
-    .bind(types)
-    .bind(payloads)
-    .bind(metadata)
-    .execute(conn)
-    .await?;
+    let inserted = sqlx::query(sql)
+        .bind(&stream.kind)
+        .bind(&stream.id)
+        .bind(order)
+        .bind(after)
+        .bind(ids)
+        .bind(types)
+        .bind(payloads)
+        .bind(metadata)
+        .execute(conn)
+        .await?;
     Ok(inserted.rows_affected())
 }
 
@@ -337,17 +349,22 @@ fn version(stored: i64) -> u64 {
 /// the stream is where `expected` says.
 ///
 /// The events commit and roll back with the transaction, all of them or
-/// none. [`AppendError::Conflict`] and [`AppendError::EventIdReused`] write
+/// none, even when the future is dropped between two statements.
+/// [`AppendError::Conflict`] and [`AppendError::EventIdReused`] write
 /// nothing and leave the transaction usable, so the caller can commit its
 /// other writes. After [`AppendError::Database`], or when the future is
 /// dropped before it finishes, roll the transaction back: the database may
-/// have aborted it, and some of the events may be written.
+/// have aborted it, and a commit of an aborted transaction rolls it back
+/// without an error.
 ///
-/// One event takes two statements: a read of the stream and an insert. More
-/// than one event are inserted under a savepoint that the append releases
-/// before it returns. When another transaction took a version or an event id
-/// of the batch after the read, the append rolls back to the savepoint and
-/// reads again.
+/// One event takes two statements: a read of the stream and an insert that
+/// skips a version or an id another transaction took. More than one event
+/// are inserted in one statement that fails on such a conflict, under a
+/// savepoint that the append releases before it returns. On the conflict
+/// the append rolls back to the savepoint and reads again. In a
+/// `REPEATABLE READ` or `SERIALIZABLE` transaction, whose read does not see
+/// the other transaction, the answer is [`AppendError::Database`] with the
+/// unique violation, and the transaction stays usable.
 ///
 /// When another transaction is appending to the same stream and has not
 /// finished, this call waits for it: its commit makes the answer
@@ -357,9 +374,8 @@ fn version(stored: i64) -> u64 {
 /// a row is an [`AppendError::Conflict`] too.
 ///
 /// Call it inside a transaction. Without one, each statement of the append
-/// commits on its own, and an append of several events that another append
-/// interrupts can leave some of them written, which it reports as
-/// [`AppendError::Database`].
+/// commits on its own, and the events of one append are still written all
+/// together or not at all.
 pub async fn append(
     conn: &mut PgConnection,
     stream: &Stream,
@@ -372,9 +388,16 @@ pub async fn append(
         return Err(AppendError::EventIdReused(*twice));
     }
     let mut attempt = 0;
+    let mut collided: Option<(Seen, sqlx::Error)> = None;
     loop {
         attempt += 1;
         let head = head(conn, stream, &ids).await?;
+        let seen = (head.version, head.repeated, head.used);
+        if let Some((before, error)) = collided.take()
+            && before == seen
+        {
+            return Err(AppendError::Database(error));
+        }
         if !events.is_empty() && usize::try_from(head.repeated) == Ok(events.len()) {
             return Ok(Appended::Repeated {
                 version: version(head.repeated_version),
@@ -396,15 +419,31 @@ pub async fn append(
             return Ok(Appended::Written { version: actual });
         }
         let order = head.transaction.max(head.own_transaction);
-        let whole = if events.len() == 1 {
-            insert(conn, stream, order, head.version, events).await? == 1
+        if events.len() == 1 {
+            if insert(
+                conn,
+                INSERT_UNLESS_TAKEN,
+                stream,
+                order,
+                head.version,
+                events,
+            )
+            .await?
+                == 1
+            {
+                return Ok(Appended::Written {
+                    version: actual + 1,
+                });
+            }
         } else {
-            insert_together(conn, stream, order, head.version, events).await?
-        };
-        if whole {
-            return Ok(Appended::Written {
-                version: actual + events.len() as u64,
-            });
+            match insert_together(conn, stream, order, head.version, events).await? {
+                None => {
+                    return Ok(Appended::Written {
+                        version: actual + events.len() as u64,
+                    });
+                }
+                Some(error) => collided = Some((seen, error)),
+            }
         }
         if attempt == ATTEMPTS {
             return Err(AppendError::Conflict { expected, actual });
@@ -418,7 +457,7 @@ async fn insert_together(
     order: i64,
     after: i64,
     events: &[NewEvent],
-) -> Result<bool, AppendError> {
+) -> Result<Option<sqlx::Error>, AppendError> {
     let saved = match sqlx::raw_sql(SAVEPOINT).execute(&mut *conn).await {
         Ok(_) => true,
         Err(sqlx::Error::Database(error))
@@ -428,19 +467,19 @@ async fn insert_together(
         }
         Err(error) => return Err(error.into()),
     };
-    let written = insert(conn, stream, order, after, events).await?;
-    let whole = usize::try_from(written) == Ok(events.len());
+    let collision = match insert(conn, INSERT, stream, order, after, events).await {
+        Ok(_) => None,
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some(UNIQUE_VIOLATION) => {
+            Some(sqlx::Error::Database(error))
+        }
+        Err(error) => return Err(error.into()),
+    };
     if saved {
-        sqlx::raw_sql(if whole { RELEASE } else { UNDO })
+        sqlx::raw_sql(if collision.is_none() { RELEASE } else { UNDO })
             .execute(&mut *conn)
             .await?;
-    } else if !whole && written > 0 {
-        return Err(AppendError::Database(sqlx::Error::Protocol(format!(
-            "outlast::events wrote {written} of {} events outside a transaction",
-            events.len()
-        ))));
     }
-    Ok(whole)
+    Ok(collision)
 }
 
 fn recorded(row: &PgRow) -> Result<Recorded, sqlx::Error> {

@@ -1088,3 +1088,48 @@ async fn a_batch_in_a_transaction_begun_outside_sqlx_that_lost_its_place_goes_af
         [1, 7, 8]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_whose_append_was_dropped_after_its_insert_is_whole_when_the_caller_commits() {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::raw_sql(
+        "CREATE TABLE marker (name text NOT NULL); \
+         CREATE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql AS \
+           $$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$; \
+         CREATE TRIGGER slow_insert AFTER INSERT ON outlast_event \
+           FOR EACH STATEMENT EXECUTE FUNCTION slow_insert()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let stream = book("dune");
+
+    let mut tx = pool.begin().await.unwrap();
+    mark(&mut tx, "before").await;
+    let batch = [pages(1), pages(2), pages(3)];
+    tokio::select! {
+        _ = append(&mut tx, &stream, Expected::NoStream, &batch) => {
+            panic!("the append ended before it was dropped")
+        }
+        _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+    }
+    let held = holds_the_savepoint_of_an_append(&mut tx).await;
+    mark(&mut tx, "after").await;
+    tx.commit().await.unwrap();
+
+    let mut markers: Vec<String> = sqlx::query_scalar("SELECT name FROM marker")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    markers.sort();
+    let versions: Vec<u64> = read_stream(&pool, &stream, 0, 100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|event| event.version)
+        .collect();
+    assert!(held);
+    assert_eq!(markers, ["after", "before"]);
+    assert_eq!(versions, [1, 2, 3]);
+}

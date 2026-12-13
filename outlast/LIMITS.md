@@ -118,7 +118,6 @@ These limits and assumptions are read from the source. No test shows them.
 - The tests run every transaction at `READ COMMITTED` but two appends of the events module at `REPEATABLE READ` and one at `SERIALIZABLE`, and on PostgreSQL 18.7 and no other version. No test runs against a replica or through a failover.
 - No test shows the order of a key breaking when a send outlives its lease. The test of a late dispatcher sends one message twice.
 - No test deadlocks two publishers or two steps.
-- The future of `append` is dropped in a test only while its insert waits. No test drops it between the insert and the release of its savepoint, where the batch is whole and a commit keeps it.
 - No test builds with `panic = "abort"`.
 - No test panics a transport or a handler that holds a lock of its own, or panics in the middle of a statement on the connection of a handler.
 - No test panics a step of `DeadlineWorker::run` outside its handler. `tests/outbox_failpoints.rs` does it for a dispatcher, and `src/worker/run.rs` for the loop both share.

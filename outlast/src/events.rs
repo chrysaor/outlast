@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
-use sqlx::{PgConnection, PgExecutor, Row};
+use sqlx::{Connection, PgConnection, PgExecutor, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -31,7 +31,7 @@ const RELEASE: &str = "RELEASE SAVEPOINT outlast_append";
 
 const UNDO: &str = "ROLLBACK TO SAVEPOINT outlast_append; RELEASE SAVEPOINT outlast_append";
 
-const NO_ACTIVE_TRANSACTION: &str = "25P01";
+const ABORTED_TRANSACTION: &str = "25P02";
 
 const UNIQUE_VIOLATION: &str = "23505";
 
@@ -378,7 +378,11 @@ fn version(stored: i64) -> u64 {
 ///
 /// Call it inside a transaction. Without one, each statement of the append
 /// commits on its own, and the events of one append are still written all
-/// together or not at all.
+/// together or not at all. The savepoint of a batch goes only into a
+/// transaction that sqlx began, with `begin` or `begin_with`. In a
+/// transaction begun with a `BEGIN` statement of your own, a batch that
+/// loses its place answers [`AppendError::Database`] with the unique
+/// violation and the transaction is aborted.
 pub async fn append(
     conn: &mut PgConnection,
     stream: &Stream,
@@ -394,7 +398,18 @@ pub async fn append(
     let mut collided: Option<(Seen, sqlx::Error)> = None;
     loop {
         attempt += 1;
-        let head = head(conn, stream, &ids).await?;
+        let head = match head(conn, stream, &ids).await {
+            Ok(head) => head,
+            Err(sqlx::Error::Database(error))
+                if error.code().as_deref() == Some(ABORTED_TRANSACTION) =>
+            {
+                return Err(AppendError::Database(match collided {
+                    Some((_, collision)) => collision,
+                    None => sqlx::Error::Database(error),
+                }));
+            }
+            Err(error) => return Err(error.into()),
+        };
         let seen = (head.version, head.repeated, head.used);
         if let Some((before, error)) = collided.take()
             && before == seen
@@ -439,7 +454,9 @@ pub async fn append(
                 });
             }
         } else {
-            match insert_together(conn, stream, order, head.version, events).await? {
+            let in_transaction = conn.is_in_transaction();
+            match insert_together(conn, in_transaction, stream, order, head.version, events).await?
+            {
                 None => {
                     return Ok(Appended::Written {
                         version: actual + events.len() as u64,
@@ -456,20 +473,16 @@ pub async fn append(
 
 async fn insert_together(
     conn: &mut PgConnection,
+    in_transaction: bool,
     stream: &Stream,
     order: i64,
     after: i64,
     events: &[NewEvent],
 ) -> Result<Option<sqlx::Error>, AppendError> {
-    let saved = match sqlx::raw_sql(SAVEPOINT).execute(&mut *conn).await {
-        Ok(_) => true,
-        Err(sqlx::Error::Database(error))
-            if error.code().as_deref() == Some(NO_ACTIVE_TRANSACTION) =>
-        {
-            false
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let saved = in_transaction;
+    if saved {
+        sqlx::raw_sql(SAVEPOINT).execute(&mut *conn).await?;
+    }
     let failure = match insert(conn, INSERT, stream, order, after, events).await {
         Ok(_) => {
             if saved {

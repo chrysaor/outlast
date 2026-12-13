@@ -661,22 +661,24 @@ impl tracing::Subscriber for CountStatements {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+async fn statements_of<T>(work: impl std::future::Future<Output = T>) -> (T, usize) {
+    static COUNTING: std::sync::Once = std::sync::Once::new();
+    COUNTING.call_once(|| tracing::subscriber::set_global_default(CountStatements).unwrap());
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let done = STATEMENTS.scope(count.clone(), work).await;
+    (done, count.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 async fn statements_of_an_append(
     pool: &PgPool,
     stream: &Stream,
     expected: Expected,
     events: &[NewEvent],
 ) -> (Appended, usize) {
-    static COUNTING: std::sync::Once = std::sync::Once::new();
-    COUNTING.call_once(|| tracing::subscriber::set_global_default(CountStatements).unwrap());
-    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut tx = pool.begin().await.unwrap();
-    let appended = STATEMENTS
-        .scope(count.clone(), append(&mut tx, stream, expected, events))
-        .await
-        .unwrap();
+    let (appended, count) = statements_of(append(&mut tx, stream, expected, events)).await;
     tx.commit().await.unwrap();
-    (appended, count.load(std::sync::atomic::Ordering::SeqCst))
+    (appended.unwrap(), count)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1008,4 +1010,57 @@ async fn a_batch_in_a_serializable_transaction_that_lost_its_place_to_another_le
     assert!(committed);
     assert_eq!(markers, ["after"]);
     assert_eq!(total(&everything(&pool).await), [1, 2]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_append_of_several_events_without_a_transaction_takes_two_statements() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+    let mut conn = pool.acquire().await.unwrap();
+
+    let (appended, count) = statements_of(append(
+        &mut conn,
+        &stream,
+        Expected::NoStream,
+        &[pages(1), pages(2)],
+    ))
+    .await;
+
+    assert_eq!(appended.unwrap(), Appended::Written { version: 2 });
+    assert_eq!(count, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_in_a_transaction_begun_outside_sqlx_that_lost_its_place_answers_the_unique_violation()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = book("dune");
+
+    let mut first = pool.begin().await.unwrap();
+    append(&mut first, &stream, Expected::Any, &[pages(1)])
+        .await
+        .unwrap();
+    let second = tokio::spawn({
+        let pool = pool.clone();
+        let stream = stream.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            sqlx::raw_sql("BEGIN").execute(&mut *conn).await.unwrap();
+            let appended = append(&mut conn, &stream, Expected::Any, &[pages(7), pages(8)]).await;
+            sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await.unwrap();
+            appended
+        }
+    });
+    someone_waits_for_a_row_lock(&pool).await;
+    first.commit().await.unwrap();
+    let appended = within("the second append to end", second).await.unwrap();
+
+    assert!(matches!(
+        appended,
+        Err(AppendError::Database(sqlx::Error::Database(ref error)))
+            if error.code().as_deref() == Some("23505")
+    ));
+    assert_eq!(total(&everything(&pool).await), [1]);
 }

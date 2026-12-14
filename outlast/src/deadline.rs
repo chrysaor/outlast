@@ -448,8 +448,8 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     /// A handler that panics is counted in [`DeadlineWorker::panics`], its
     /// transaction is rolled back, and its deadline is retried as if the
     /// handler had returned an error. A panic anywhere else in a step is
-    /// counted too, and the deadline it had taken waits for its lease to
-    /// end. Either way the worker goes on.
+    /// counted too, and the deadlines it had taken and not finished wait for
+    /// their lease to end. Either way the worker goes on.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
         crate::worker::run_until(self.config.poll_interval, shutdown, &self.panics, || {
             self.steps()
@@ -475,14 +475,15 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     async fn claim(&self, at_most: usize) -> Result<Vec<Claim>, sqlx::Error> {
         let lease_token = Uuid::new_v4();
         let rows: Vec<(Uuid, String, Value, i32)> = sqlx::query_as(
-            "UPDATE outlast_deadline d \
-             SET lease_token = $1, lease_until = now() + make_interval(secs => $2), \
-                 attempts = d.attempts + 1 \
-             WHERE d.id IN ( \
+            "WITH due AS MATERIALIZED ( \
                  SELECT id FROM outlast_deadline \
                  WHERE failed_at IS NULL AND due_at <= now() AND kind = ANY($3) \
                    AND (lease_until IS NULL OR lease_until <= now()) \
                  ORDER BY due_at LIMIT $4 FOR UPDATE SKIP LOCKED) \
+             UPDATE outlast_deadline d \
+             SET lease_token = $1, lease_until = now() + make_interval(secs => $2), \
+                 attempts = d.attempts + 1 \
+             FROM due WHERE d.id = due.id \
              RETURNING d.id, d.kind, d.payload, d.attempts",
         )
         .bind(lease_token)

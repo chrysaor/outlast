@@ -242,7 +242,10 @@ pub struct DispatcherConfig {
     /// How long a dispatcher owns a message it took. After that another
     /// dispatcher may take it, and the first dispatcher's result is rejected.
     pub lease: Duration,
-    /// How long [`Dispatcher::run`] waits when nothing can be sent.
+    /// How long [`Dispatcher::run`] waits when nothing can be sent. The
+    /// default, 100 ms, bounds the wait of a new message near 100 ms and
+    /// costs each idle dispatcher about ten transactions a second that write
+    /// nothing.
     pub poll_interval: Duration,
     /// The delay before each retry. A message is retried until it is sent.
     pub backoff: Backoff,
@@ -255,7 +258,7 @@ impl Default for DispatcherConfig {
     fn default() -> Self {
         DispatcherConfig {
             lease: Duration::from_secs(60),
-            poll_interval: Duration::from_millis(500),
+            poll_interval: Duration::from_millis(100),
             backoff: Backoff {
                 first: Duration::from_secs(1),
                 max: Duration::from_secs(60),

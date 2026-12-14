@@ -112,6 +112,9 @@ fn pgmq_worker(pool: PgPool, record: Record, stop: Stop) -> tokio::task::JoinHan
                 .execute(&mut *tx)
                 .await
                 .unwrap();
+            for (_, message) in &read {
+                record.handled(message["due"].as_u64().unwrap());
+            }
             let ids: Vec<i64> = read.iter().map(|(id, _)| *id).collect();
             sqlx::query("SELECT pgmq.delete('bench', $1)")
                 .bind(&ids)
@@ -119,9 +122,6 @@ fn pgmq_worker(pool: PgPool, record: Record, stop: Stop) -> tokio::task::JoinHan
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
-            for (_, message) in &read {
-                record.handled(message["due"].as_u64().unwrap());
-            }
         }
         pool.close().await;
     })
@@ -135,7 +135,11 @@ async fn schedule(system: System, pool: &PgPool, key: &str, due: u64) {
         .await
         .unwrap();
     let payload = serde_json::json!({ "key": key, "due": due });
-    let after = Duration::from_micros(due.saturating_sub(micros()));
+    let now: i64 = sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1e6)::int8")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let after = Duration::from_micros(due.saturating_sub(now.unsigned_abs()));
     match system {
         System::Pgmq => {
             sqlx::query("SELECT pgmq.send('bench', $1, to_timestamp($2::float8 / 1e6))")

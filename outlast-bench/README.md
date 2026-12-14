@@ -24,4 +24,15 @@ Benchmarks of outlast against the measures in the Direction section of [AGENTS.m
 | library | `outbox::wake_on_notify` beside each dispatcher, and `outbox::Notifier::notify` after each commit |
 | coalesced | The producer asks a task of its process to notify, which keeps at most one notify in flight |
 
+`cargo run --release -p outlast-bench --bin compare` runs the same loads against the best players that sit on PostgreSQL alone, each on a fresh server of the same image, with two workers of 16 at a time and a row of business data written in each publishing transaction:
+
+| System | What it does |
+| --- | --- |
+| outlast-poll | Two dispatchers with the default `DispatcherConfig`, polling every 500 ms |
+| outlast-notify | The same, with `outbox::wake_on_notify` and `outbox::Notifier::notify` after each commit |
+| pgmq | [pgmq](https://github.com/pgmq/pgmq) 1.13.2 installed from its SQL file in `competitors/pgmq`: `pgmq.send` in the transaction, two consumers that call `pgmq.read_with_poll` for 16 messages with its default 100 ms poll, then one `pgmq.delete` for what they read |
+| river-16, river-100 | [River](https://github.com/riverqueue/river) 0.51.2, the Go program in `competitors/river`: `InsertTx` in the transaction, two clients with `MaxWorkers` 16, or 100 as in the River documentation, and the other defaults. It needs Go and `DATABASE_SERVER`, a URL without a database name; each run creates its own database |
+
+`commits/msg` is the count of transactions the server committed during a run, `xact_commit` of `pg_stat_database`, divided by the messages: it counts the publishing transactions, the claims, the deletes and the polls that found nothing. `wal B/msg` is the WAL the server wrote, `wal_bytes` of `pg_stat_wal`, and `fsyncs/msg` the flushes of WAL to disk, `fsyncs` of `pg_stat_io`, each divided by the messages: a commit that wrote nothing flushes nothing, so these say what the commits cost the disk. Neither pgmq nor River keeps the order of a key; outlast does, and pays for it in its claim.
+
 The [Bench workflow](../.github/workflows/bench.yml) runs it on a GitHub runner by hand, so that numbers come from a machine with nothing else on it. Compare numbers only within one run.

@@ -22,3 +22,13 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directory: /outlast-bench/competitors/river
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      river:
+        patterns: ["*"]

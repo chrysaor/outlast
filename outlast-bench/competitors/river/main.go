@@ -61,7 +61,7 @@ type load struct {
 	pause     time.Duration
 }
 
-type outcome struct{ rate, p50, p99, commits float64 }
+type outcome struct{ rate, p50, p99, commits, wal, fsyncs float64 }
 
 func connect(ctx context.Context, url string) *pgxpool.Pool {
 	config, err := pgxpool.ParseConfig(url)
@@ -76,12 +76,16 @@ func connect(ctx context.Context, url string) *pgxpool.Pool {
 	return pool
 }
 
-func commits(ctx context.Context, pool *pgxpool.Pool) int64 {
-	var n int64
-	if err := pool.QueryRow(ctx, "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()").Scan(&n); err != nil {
+func stats(ctx context.Context, pool *pgxpool.Pool) [3]int64 {
+	var s [3]int64
+	err := pool.QueryRow(ctx, `SELECT
+		(SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()),
+		(SELECT wal_bytes::bigint FROM pg_stat_wal),
+		(SELECT sum(fsyncs)::bigint FROM pg_stat_io WHERE object = 'wal')`).Scan(&s[0], &s[1], &s[2])
+	if err != nil {
 		log.Fatal(err)
 	}
-	return n
+	return s
 }
 
 func percentile(sorted []int64, p float64) float64 {
@@ -115,7 +119,7 @@ func run(ctx context.Context, server string, round int, l load, maxWorkers int) 
 
 	expected := int64(l.producers * l.each)
 	rec := &record{expected: expected, done: make(chan struct{}), latencies: make([]int64, 0, expected)}
-	before := commits(ctx, setup)
+	before := stats(ctx, setup)
 
 	var clients []*river.Client[pgx.Tx]
 	var pools []*pgxpool.Pool
@@ -190,7 +194,7 @@ func run(ctx context.Context, server string, round int, l load, maxWorkers int) 
 		pool.Close()
 	}
 	time.Sleep(1500 * time.Millisecond)
-	after := commits(ctx, setup)
+	after := stats(ctx, setup)
 	setup.Close()
 
 	sorted := append([]int64(nil), rec.latencies...)
@@ -199,10 +203,12 @@ func run(ctx context.Context, server string, round int, l load, maxWorkers int) 
 		rate:    float64(expected) / published.Seconds(),
 		p50:     percentile(sorted, 0.50),
 		p99:     percentile(sorted, 0.99),
-		commits: float64(after-before) / float64(expected),
+		commits: float64(after[0]-before[0]) / float64(expected),
+		wal:     float64(after[1]-before[1]) / float64(expected),
+		fsyncs:  float64(after[2]-before[2]) / float64(expected),
 	}
-	fmt.Printf("%-8s %-15s msgs=%-6d publish=%7.0f/s  latency ms p50=%7.1f p99=%7.1f  commits/msg=%5.2f\n",
-		l.name, system(maxWorkers), expected, o.rate, o.p50, o.p99, o.commits)
+	fmt.Printf("%-8s %-15s msgs=%-6d publish=%7.0f/s  latency ms p50=%7.1f p99=%7.1f  commits/msg=%5.2f wal B/msg=%6.0f fsyncs/msg=%5.2f\n",
+		l.name, system(maxWorkers), expected, o.rate, o.p50, o.p99, o.commits, o.wal, o.fsyncs)
 	return o
 }
 
@@ -253,8 +259,10 @@ func main() {
 			p50, _, _ := median(pick(func(o outcome) float64 { return o.p50 }))
 			p99, p99Min, p99Max := median(pick(func(o outcome) float64 { return o.p99 }))
 			c, _, _ := median(pick(func(o outcome) float64 { return o.commits }))
-			fmt.Printf("%-15s publish/s=%6.0f [%5.0f..%5.0f]  p50 ms=%6.1f  p99 ms=%6.1f [%5.1f..%5.1f]  commits/msg=%5.2f\n",
-				system(size), rate, rateMin, rateMax, p50, p99, p99Min, p99Max, c)
+			w, _, _ := median(pick(func(o outcome) float64 { return o.wal }))
+			f, _, _ := median(pick(func(o outcome) float64 { return o.fsyncs }))
+			fmt.Printf("%-15s publish/s=%6.0f [%5.0f..%5.0f]  p50 ms=%6.1f  p99 ms=%6.1f [%5.1f..%5.1f]  commits/msg=%5.2f wal B/msg=%6.0f fsyncs/msg=%5.2f\n",
+				system(size), rate, rateMin, rateMax, p50, p99, p99Min, p99Max, c, w, f)
 		}
 	}
 }

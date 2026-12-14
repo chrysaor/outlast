@@ -100,6 +100,8 @@ struct Outcome {
     p50: f64,
     p99: f64,
     commits: f64,
+    wal: f64,
+    fsyncs: f64,
 }
 
 fn percentile(sorted: &[u64], p: f64) -> f64 {
@@ -107,13 +109,15 @@ fn percentile(sorted: &[u64], p: f64) -> f64 {
     sorted[i] as f64 / 1000.0
 }
 
-async fn commits(pool: &PgPool) -> i64 {
-    sqlx::query_scalar(
-        "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap()
+const STATS: &str = "SELECT \
+     (SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()), \
+     (SELECT wal_bytes::bigint FROM pg_stat_wal), \
+     (SELECT sum(fsyncs)::bigint FROM pg_stat_io WHERE object = 'wal')";
+
+async fn stats(pool: &PgPool) -> [i64; 3] {
+    let (commits, wal, fsyncs): (i64, i64, i64) =
+        sqlx::query_as(STATS).fetch_one(pool).await.unwrap();
+    [commits, wal, fsyncs]
 }
 
 async fn produce<F, Fut>(load: &Load, db: &Postgres, enqueue: F) -> Duration
@@ -233,7 +237,7 @@ async fn run(system: System, load: &Load) -> Outcome {
     finished.as_mut().enable();
     let (stopper, stop) = tokio::sync::watch::channel(false);
     let stop = Stop(stop);
-    let before = commits(&probe).await;
+    let before = stats(&probe).await;
 
     let mut tasks = Vec::new();
     for _ in 0..WORKERS {
@@ -301,7 +305,7 @@ async fn run(system: System, load: &Load) -> Outcome {
             .unwrap();
     }
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let after = commits(&probe).await;
+    let after = stats(&probe).await;
     probe.close().await;
 
     let mut sorted = record.latencies.lock().unwrap().clone();
@@ -310,17 +314,21 @@ async fn run(system: System, load: &Load) -> Outcome {
         rate: expected as f64 / published.as_secs_f64(),
         p50: percentile(&sorted, 0.50),
         p99: percentile(&sorted, 0.99),
-        commits: (after - before) as f64 / expected as f64,
+        commits: (after[0] - before[0]) as f64 / expected as f64,
+        wal: (after[1] - before[1]) as f64 / expected as f64,
+        fsyncs: (after[2] - before[2]) as f64 / expected as f64,
     };
     println!(
-        "{:<8} {:<15} msgs={:<6} publish={:>7.0}/s  latency ms p50={:>7.1} p99={:>7.1}  commits/msg={:>5.2}",
+        "{:<8} {:<15} msgs={:<6} publish={:>7.0}/s  latency ms p50={:>7.1} p99={:>7.1}  commits/msg={:>5.2} wal B/msg={:>6.0} fsyncs/msg={:>5.2}",
         load.name,
         system.name(),
         expected,
         outcome.rate,
         outcome.p50,
         outcome.p99,
-        outcome.commits
+        outcome.commits,
+        outcome.wal,
+        outcome.fsyncs
     );
     outcome
 }
@@ -373,8 +381,10 @@ async fn main() {
             let p50 = median(outcomes.iter().map(|o| o.p50).collect());
             let p99 = median(outcomes.iter().map(|o| o.p99).collect());
             let commits = median(outcomes.iter().map(|o| o.commits).collect());
+            let wal = median(outcomes.iter().map(|o| o.wal).collect());
+            let fsyncs = median(outcomes.iter().map(|o| o.fsyncs).collect());
             println!(
-                "{:<15} publish/s={:>6.0} [{:>5.0}..{:>5.0}]  p50 ms={:>6.1}  p99 ms={:>6.1} [{:>5.1}..{:>5.1}]  commits/msg={:>5.2}",
+                "{:<15} publish/s={:>6.0} [{:>5.0}..{:>5.0}]  p50 ms={:>6.1}  p99 ms={:>6.1} [{:>5.1}..{:>5.1}]  commits/msg={:>5.2} wal B/msg={:>6.0} fsyncs/msg={:>5.2}",
                 system.name(),
                 rate.0,
                 rate.1,
@@ -383,7 +393,9 @@ async fn main() {
                 p99.0,
                 p99.1,
                 p99.2,
-                commits.0
+                commits.0,
+                wal.0,
+                fsyncs.0
             );
         }
     }

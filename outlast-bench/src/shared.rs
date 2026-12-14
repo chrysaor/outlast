@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 //! What the benchmarks of outlast-bench share.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,6 +33,16 @@ impl Record {
             received: Arc::new(AtomicUsize::new(0)),
             done: Arc::new(tokio::sync::Notify::new()),
             expected,
+        }
+    }
+
+    pub fn handled_at(&self, due: i64, at: i64) {
+        self.latencies
+            .lock()
+            .unwrap()
+            .push(u64::try_from(at - due).unwrap_or(0));
+        if self.received.fetch_add(1, Ordering::SeqCst) + 1 == self.expected {
+            self.done.notify_waiters();
         }
     }
 

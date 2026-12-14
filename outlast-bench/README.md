@@ -50,7 +50,7 @@ The load idle publishes nothing for 10 s and reports the commits, WAL and flushe
 | outlast-2x16 | Two processes, 16 workers each on one pool: as many deadlines at once as pgmq |
 | pgmq | Two consumers of 16 at a time, as in `compare` |
 
-`late` is the time from the due time to the end of the handler's write, before the deadline is deleted and its transaction commits, for every system. `deadline::schedule` adds its delay to the `now()` of the transaction, so the benchmark takes the delay from that `now()`: both systems aim at the same instant of the database clock.
+`late` is the time from the due time to the end of the handler's write, before the deadline is deleted and its transaction commits, for every system. Both times are read from the clock of the database: the due time from `now()` where the deadline is scheduled, and the end of the write from `clock_timestamp()` in the statement that writes. The clock of the benchmark process takes no part, so a gap between it and the database does not move the numbers.
 
 River ran in an earlier version of this harness (pull request #25 and the one that removed it). It was behind pgmq in every measure of both binaries, and behind or level with outlast at the same concurrency, so it is no longer run: the harness keeps the players that outlast has yet to beat.
 

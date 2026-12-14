@@ -8,7 +8,7 @@ use sqlx::{PgConnection, PgPool};
 #[path = "../shared.rs"]
 mod shared;
 
-use shared::{Record, Stop, median, micros, percentile, stats};
+use shared::{Record, Stop, median, percentile, stats};
 
 const PGMQ: &str = include_str!("../../competitors/pgmq/pgmq.sql");
 const WALLET: &str = "CREATE TABLE wallet (id text PRIMARY KEY, balance bigint NOT NULL)";
@@ -25,11 +25,14 @@ impl DeadlineHandler for Expire {
 
     async fn handle(&self, conn: &mut PgConnection, deadline: &Deadline) -> Result<(), BoxError> {
         let key = deadline.payload["key"].as_str().unwrap_or_default();
-        sqlx::query("UPDATE wallet SET balance = balance - 1 WHERE id = $1")
-            .bind(key)
-            .execute(conn)
-            .await?;
-        self.0.handled(deadline.payload["due"].as_u64().unwrap());
+        let at: i64 = sqlx::query_scalar(
+            "UPDATE wallet SET balance = balance - 1 WHERE id = $1 RETURNING (EXTRACT(EPOCH FROM clock_timestamp()) * 1e6)::int8",
+        )
+        .bind(key)
+        .fetch_one(conn)
+        .await?;
+        self.0
+            .handled_at(deadline.payload["due"].as_i64().unwrap(), at);
         Ok(())
     }
 }
@@ -107,13 +110,16 @@ fn pgmq_worker(pool: PgPool, record: Record, stop: Stop) -> tokio::task::JoinHan
                 .iter()
                 .map(|(_, m)| m["key"].as_str().unwrap().to_owned())
                 .collect();
-            sqlx::query("UPDATE wallet SET balance = balance - 1 WHERE id = ANY($1)")
-                .bind(&keys)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
+            let at: Vec<i64> = sqlx::query_scalar(
+                "UPDATE wallet SET balance = balance - 1 WHERE id = ANY($1) RETURNING (EXTRACT(EPOCH FROM clock_timestamp()) * 1e6)::int8",
+            )
+            .bind(&keys)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            let at = at.into_iter().max().unwrap();
             for (_, message) in &read {
-                record.handled(message["due"].as_u64().unwrap());
+                record.handled_at(message["due"].as_i64().unwrap(), at);
             }
             let ids: Vec<i64> = read.iter().map(|(id, _)| *id).collect();
             sqlx::query("SELECT pgmq.delete('bench', $1)")
@@ -127,24 +133,29 @@ fn pgmq_worker(pool: PgPool, record: Record, stop: Stop) -> tokio::task::JoinHan
     })
 }
 
-async fn schedule(system: System, pool: &PgPool, key: &str, due: u64) {
+async fn database_now(conn: impl sqlx::PgExecutor<'_>) -> i64 {
+    sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1e6)::int8")
+        .fetch_one(conn)
+        .await
+        .unwrap()
+}
+
+async fn schedule(system: System, pool: &PgPool, key: &str, due: Option<i64>, after: Duration) {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO wallet (id, balance) VALUES ($1, 1)")
         .bind(key)
         .execute(&mut *tx)
         .await
         .unwrap();
+    let now = database_now(&mut *tx).await;
+    let due = due.unwrap_or(now + i64::try_from(after.as_micros()).unwrap());
     let payload = serde_json::json!({ "key": key, "due": due });
-    let now: i64 = sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1e6)::int8")
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-    let after = Duration::from_micros(due.saturating_sub(now.unsigned_abs()));
+    let after = Duration::from_micros(u64::try_from(due - now).unwrap_or(0));
     match system {
         System::Pgmq => {
             sqlx::query("SELECT pgmq.send('bench', $1, to_timestamp($2::float8 / 1e6))")
                 .bind(&payload)
-                .bind(i64::try_from(due).unwrap())
+                .bind(due)
                 .execute(&mut *tx)
                 .await
                 .unwrap();
@@ -200,19 +211,15 @@ async fn run(system: System, load: &Load) -> Outcome {
         }
     }
 
-    let wave = micros() + u64::try_from(load.after.as_micros()).unwrap();
+    let wave = database_now(&probe).await + i64::try_from(load.after.as_micros()).unwrap();
     let mut producers = Vec::new();
     for p in 0..load.producers {
         let pool = db.pool().await;
         let (each, pause, after, together) = (load.each, load.pause, load.after, load.together);
         producers.push(tokio::spawn(async move {
             for n in 0..each {
-                let due = if together {
-                    wave
-                } else {
-                    micros() + u64::try_from(after.as_micros()).unwrap()
-                };
-                schedule(system, &pool, &format!("k{p}-{n}"), due).await;
+                let due = together.then_some(wave);
+                schedule(system, &pool, &format!("k{p}-{n}"), due, after).await;
                 if !pause.is_zero() {
                     tokio::time::sleep(pause).await;
                 }
@@ -224,7 +231,7 @@ async fn run(system: System, load: &Load) -> Outcome {
         producer.await.unwrap();
     }
     assert!(
-        !load.together || micros() < wave,
+        !load.together || database_now(&probe).await < wave,
         "the producers finished after the wave was due"
     );
     tokio::time::timeout(Duration::from_secs(600), finished)

@@ -28,9 +28,9 @@ Benchmarks of outlast against the measures in the Direction section of [AGENTS.m
 
 | System | What it does |
 | --- | --- |
-| outlast-poll | Two dispatchers with the default `DispatcherConfig`, polling every 500 ms |
-| outlast-poll-100, outlast-poll-50 | The same, polling every 100 ms or 50 ms |
-| outlast-notify | The same, with `outbox::wake_on_notify` and `outbox::Notifier::notify` after each commit |
+| outlast-poll-500 | Two dispatchers with the default `DispatcherConfig` but polling every 500 ms, the old default |
+| outlast-poll-100, outlast-poll-50 | The same, polling every 100 ms (the default) or 50 ms |
+| outlast-notify | Polling every 500 ms, with `outbox::wake_on_notify` and `outbox::Notifier::notify` after each commit |
 | pgmq | [pgmq](https://github.com/pgmq/pgmq) 1.13.2 installed from its SQL file in `competitors/pgmq`: `pgmq.send` in the transaction, two consumers that call `pgmq.read_with_poll` for 16 messages with its default 100 ms poll, then one `pgmq.delete` for what they read |
 | river-16, river-100 | [River](https://github.com/riverqueue/river) 0.51.2, the Go program in `competitors/river`: `InsertTx` in the transaction, two clients with `MaxWorkers` 16, or 100 as in the River documentation, and the other defaults. It needs Go and `DATABASE_SERVER`, a URL without a database name; each run creates its own database |
 

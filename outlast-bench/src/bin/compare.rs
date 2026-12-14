@@ -74,7 +74,7 @@ enum System {
 impl System {
     fn name(self) -> &'static str {
         match self {
-            System::OutlastPoll => "outlast-poll",
+            System::OutlastPoll => "outlast-poll-500",
             System::OutlastPoll100 => "outlast-poll-100",
             System::OutlastPoll50 => "outlast-poll-50",
             System::OutlastNotify => "outlast-notify",
@@ -86,7 +86,7 @@ impl System {
         match self {
             System::OutlastPoll100 => Duration::from_millis(100),
             System::OutlastPoll50 => Duration::from_millis(50),
-            _ => DispatcherConfig::default().poll_interval,
+            _ => Duration::from_millis(500),
         }
     }
 }

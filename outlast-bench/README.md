@@ -46,6 +46,7 @@ The load idle publishes nothing for 10 s and reports the commits, WAL and flushe
 
 | System | What it does |
 | --- | --- |
+| outlast-2-1s | Two processes, one `DeadlineWorker` each, polling every second, the old default |
 | outlast-2 | Two processes, one `DeadlineWorker` each, with the default `WorkerConfig` |
 | outlast-2x16 | Two processes, 16 workers each on one pool: as many deadlines at once as pgmq |
 | pgmq | Two consumers of 16 at a time, as in `compare` |

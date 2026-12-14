@@ -267,7 +267,10 @@ pub struct WorkerConfig {
     /// How long a worker owns a deadline it took. After that another worker
     /// may take it, and the first worker's result is rejected.
     pub lease: Duration,
-    /// How long [`DeadlineWorker::run`] waits when nothing is due.
+    /// How long [`DeadlineWorker::run`] waits when nothing is due. The
+    /// default, 100 ms, runs a deadline within about 100 ms of its due time
+    /// when a worker is free, and costs each idle worker about ten
+    /// transactions a second that write nothing.
     pub poll_interval: Duration,
     /// The number of attempts before a deadline is marked failed.
     pub max_attempts: u32,
@@ -279,7 +282,7 @@ impl Default for WorkerConfig {
     fn default() -> Self {
         WorkerConfig {
             lease: Duration::from_secs(60),
-            poll_interval: Duration::from_secs(1),
+            poll_interval: Duration::from_millis(100),
             max_attempts: 5,
             backoff: Backoff {
                 first: Duration::from_secs(1),

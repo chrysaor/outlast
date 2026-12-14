@@ -39,6 +39,7 @@ impl DeadlineHandler for Expire {
 
 #[derive(Clone, Copy, PartialEq)]
 enum System {
+    OutlastSlow,
     Outlast,
     OutlastWide,
     Pgmq,
@@ -47,9 +48,20 @@ enum System {
 impl System {
     fn name(self) -> &'static str {
         match self {
+            System::OutlastSlow => "outlast-2-1s",
             System::Outlast => "outlast-2",
             System::OutlastWide => "outlast-2x16",
             System::Pgmq => "pgmq",
+        }
+    }
+
+    fn config(self) -> WorkerConfig {
+        match self {
+            System::OutlastSlow => WorkerConfig {
+                poll_interval: Duration::from_secs(1),
+                ..WorkerConfig::default()
+            },
+            _ => WorkerConfig::default(),
         }
     }
 
@@ -197,11 +209,8 @@ async fn run(system: System, load: &Load) -> Outcome {
                 let workers = system.workers();
                 let pool = process_pool(&db, u32::try_from(workers).unwrap().max(8) + 1).await;
                 for _ in 0..workers {
-                    let worker = DeadlineWorker::new(
-                        pool.clone(),
-                        Expire(record.clone()),
-                        WorkerConfig::default(),
-                    );
+                    let worker =
+                        DeadlineWorker::new(pool.clone(), Expire(record.clone()), system.config());
                     let stop = stop.clone();
                     tasks.push(tokio::spawn(async move {
                         worker.run(stop.stopped()).await;
@@ -278,7 +287,12 @@ async fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1);
     let only = std::env::var("LOAD").ok();
-    let systems = [System::Outlast, System::OutlastWide, System::Pgmq];
+    let systems = [
+        System::OutlastSlow,
+        System::Outlast,
+        System::OutlastWide,
+        System::Pgmq,
+    ];
     let loads = [
         Load {
             name: "spread",

@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- `deadline::DeadlineWorker::run` runs several deadlines at the same time, as many as the new field `WorkerConfig::concurrency` says, each in a transaction of its own. It takes them in one statement. `run_once` is as it was.
+- `deadline::WorkerConfig` has the field `concurrency`, 1 in `WorkerConfig::default()`. Code that names every field of the struct adds it.
+- The default `deadline::WorkerConfig::poll_interval` is 100 ms, down from 1 s, as for the outbox: a due deadline no longer waits up to a second for an idle worker. Each idle worker now runs about ten transactions a second that write nothing and flush nothing, in place of one. Set `poll_interval` to keep the old wait.
 - The default `outbox::DispatcherConfig::poll_interval` is 100 ms, down from 500 ms. On the Bench runner (`outlast-bench --bin compare`, run 49187572219) the p99 from publish to send fell from about 500 ms to about 100 ms on a trickle and from about 476 ms to about 74 ms on a burst, with the same publish throughput and the same WAL for each message in a burst. Each idle dispatcher now runs about ten transactions a second that write nothing and flush nothing, in place of two. Set `poll_interval` to keep the old wait.
 - `events::append` of one event takes two statements in place of three: it no longer sends an empty insert after the first event.
 

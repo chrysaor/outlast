@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The default `outbox::DispatcherConfig::poll_interval` is 100 ms, down from 500 ms. On the Bench runner (`outlast-bench --bin compare`, run 49187572219) the p99 from publish to send fell from about 500 ms to about 100 ms on a trickle and from about 476 ms to about 74 ms on a burst, with the same publish throughput and the same WAL for each message in a burst. Each idle dispatcher now runs about ten transactions a second that write nothing and flush nothing, in place of two. Set `poll_interval` to keep the old wait.
 - `events::append` of one event takes two statements in place of three: it no longer sends an empty insert after the first event.
 
 ## [0.5.0] - 2026-12-11

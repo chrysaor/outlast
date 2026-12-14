@@ -29,9 +29,12 @@ Benchmarks of outlast against the measures in the Direction section of [AGENTS.m
 | System | What it does |
 | --- | --- |
 | outlast-poll | Two dispatchers with the default `DispatcherConfig`, polling every 500 ms |
+| outlast-poll-100, outlast-poll-50 | The same, polling every 100 ms or 50 ms |
 | outlast-notify | The same, with `outbox::wake_on_notify` and `outbox::Notifier::notify` after each commit |
 | pgmq | [pgmq](https://github.com/pgmq/pgmq) 1.13.2 installed from its SQL file in `competitors/pgmq`: `pgmq.send` in the transaction, two consumers that call `pgmq.read_with_poll` for 16 messages with its default 100 ms poll, then one `pgmq.delete` for what they read |
 | river-16, river-100 | [River](https://github.com/riverqueue/river) 0.51.2, the Go program in `competitors/river`: `InsertTx` in the transaction, two clients with `MaxWorkers` 16, or 100 as in the River documentation, and the other defaults. It needs Go and `DATABASE_SERVER`, a URL without a database name; each run creates its own database |
+
+The load idle publishes nothing for 10 s and reports the commits, WAL and flushes of each second: what waiting costs. `SYSTEMS`, a comma-separated list of the names above, runs some systems only.
 
 `commits/msg` is the count of transactions the server committed during a run, `xact_commit` of `pg_stat_database`, divided by the messages: it counts the publishing transactions, the claims, the deletes and the polls that found nothing. `wal B/msg` is the WAL the server wrote, `wal_bytes` of `pg_stat_wal`, and `fsyncs/msg` the flushes of WAL to disk, `fsyncs` of `pg_stat_io`, each divided by the messages: a commit that wrote nothing flushes nothing, so these say what the commits cost the disk. Neither pgmq nor River keeps the order of a key; outlast does, and pays for it in its claim.
 

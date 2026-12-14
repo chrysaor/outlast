@@ -1,55 +1,19 @@
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use outlast::outbox::{self, BoxError, Dispatcher, DispatcherConfig, Message, Transport};
 use outlast_testkit::Postgres;
+
+#[path = "../shared.rs"]
+mod shared;
+
+use shared::{Record, Stop, median, micros, percentile, stats};
 use sqlx::PgPool;
 
 const PGMQ: &str = include_str!("../../competitors/pgmq/pgmq.sql");
 const WALLET: &str = "CREATE TABLE wallet (id text PRIMARY KEY, balance bigint NOT NULL)";
 const WORKERS: usize = 2;
 const EACH_TAKES: usize = 16;
-
-fn micros() -> u64 {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_micros(),
-    )
-    .unwrap()
-}
-
-#[derive(Clone)]
-struct Record {
-    latencies: Arc<Mutex<Vec<u64>>>,
-    received: Arc<AtomicUsize>,
-    done: Arc<tokio::sync::Notify>,
-    expected: usize,
-}
-
-impl Record {
-    fn new(expected: usize) -> Record {
-        Record {
-            latencies: Arc::new(Mutex::new(Vec::with_capacity(expected))),
-            received: Arc::new(AtomicUsize::new(0)),
-            done: Arc::new(tokio::sync::Notify::new()),
-            expected,
-        }
-    }
-
-    fn handled(&self, sent: u64) {
-        self.latencies
-            .lock()
-            .unwrap()
-            .push(micros().saturating_sub(sent));
-        if self.received.fetch_add(1, Ordering::SeqCst) + 1 == self.expected {
-            self.done.notify_waiters();
-        }
-    }
-}
 
 impl Transport for Record {
     fn kinds(&self) -> Vec<String> {
@@ -93,15 +57,6 @@ impl System {
 
 const IDLE: Duration = Duration::from_secs(10);
 
-#[derive(Clone)]
-struct Stop(tokio::sync::watch::Receiver<bool>);
-
-impl Stop {
-    async fn stopped(mut self) {
-        let _ = self.0.wait_for(|stopped| *stopped).await;
-    }
-}
-
 struct Load {
     name: &'static str,
     producers: usize,
@@ -116,22 +71,6 @@ struct Outcome {
     commits: f64,
     wal: f64,
     fsyncs: f64,
-}
-
-fn percentile(sorted: &[u64], p: f64) -> f64 {
-    let i = ((sorted.len() as f64 - 1.0) * p).round() as usize;
-    sorted[i] as f64 / 1000.0
-}
-
-const STATS: &str = "SELECT \
-     (SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()), \
-     (SELECT wal_bytes::bigint FROM pg_stat_wal), \
-     (SELECT sum(fsyncs)::bigint FROM pg_stat_io WHERE object = 'wal')";
-
-async fn stats(pool: &PgPool) -> [i64; 3] {
-    let (commits, wal, fsyncs): (i64, i64, i64) =
-        sqlx::query_as(STATS).fetch_one(pool).await.unwrap();
-    [commits, wal, fsyncs]
 }
 
 async fn produce<F, Fut>(load: &Load, db: &Postgres, enqueue: F) -> Duration
@@ -369,15 +308,6 @@ async fn run(system: System, load: &Load) -> Outcome {
 
 fn unit(load: &Load) -> &'static str {
     if load.producers == 0 { "s" } else { "msg" }
-}
-
-fn median(mut values: Vec<f64>) -> (f64, f64, f64) {
-    values.sort_by(f64::total_cmp);
-    (
-        values[values.len() / 2],
-        values[0],
-        values[values.len() - 1],
-    )
 }
 
 #[tokio::main(flavor = "multi_thread")]

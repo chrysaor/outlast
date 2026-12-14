@@ -24,7 +24,7 @@ Benchmarks of outlast against the measures in the Direction section of [AGENTS.m
 | library | `outbox::wake_on_notify` beside each dispatcher, and `outbox::Notifier::notify` after each commit |
 | coalesced | The producer asks a task of its process to notify, which keeps at most one notify in flight |
 
-`cargo run --release -p outlast-bench --bin compare` runs the same loads against the best players that sit on PostgreSQL alone, each on a fresh server of the same image, with two workers of 16 at a time and a row of business data written in each publishing transaction:
+`cargo run --release -p outlast-bench --bin compare` runs the same loads against the best player that sits on PostgreSQL alone and was faster than outlast in some measure, pgmq, each on a fresh server of the same image, with two workers of 16 at a time and a row of business data written in each publishing transaction:
 
 | System | What it does |
 | --- | --- |
@@ -32,10 +32,26 @@ Benchmarks of outlast against the measures in the Direction section of [AGENTS.m
 | outlast-poll-100, outlast-poll-50 | The same, polling every 100 ms (the default) or 50 ms |
 | outlast-notify | Polling every 500 ms, with `outbox::wake_on_notify` and `outbox::Notifier::notify` after each commit |
 | pgmq | [pgmq](https://github.com/pgmq/pgmq) 1.13.2 installed from its SQL file in `competitors/pgmq`: `pgmq.send` in the transaction, two consumers that call `pgmq.read_with_poll` for 16 messages with its default 100 ms poll, then one `pgmq.delete` for what they read |
-| river-16, river-100 | [River](https://github.com/riverqueue/river) 0.51.2, the Go program in `competitors/river`: `InsertTx` in the transaction, two clients with `MaxWorkers` 16, or 100 as in the River documentation, and the other defaults. It needs Go and `DATABASE_SERVER`, a URL without a database name; each run creates its own database |
 
 The load idle publishes nothing for 10 s and reports the commits, WAL and flushes of each second: what waiting costs. `SYSTEMS`, a comma-separated list of the names above, runs some systems only.
 
-`commits/msg` is the count of transactions the server committed during a run, `xact_commit` of `pg_stat_database`, divided by the messages: it counts the publishing transactions, the claims, the deletes and the polls that found nothing. `wal B/msg` is the WAL the server wrote, `wal_bytes` of `pg_stat_wal`, and `fsyncs/msg` the flushes of WAL to disk, `fsyncs` of `pg_stat_io`, each divided by the messages: a commit that wrote nothing flushes nothing, so these say what the commits cost the disk. Neither pgmq nor River keeps the order of a key; outlast does, and pays for it in its claim.
+`commits/msg` is the count of transactions the server committed during a run, `xact_commit` of `pg_stat_database`, divided by the messages: it counts the publishing transactions, the claims, the deletes and the polls that found nothing. `wal B/msg` is the WAL the server wrote, `wal_bytes` of `pg_stat_wal`, and `fsyncs/msg` the flushes of WAL to disk, `fsyncs` of `pg_stat_io`, each divided by the messages: a commit that wrote nothing flushes nothing, so these say what the commits cost the disk. pgmq does not keep the order of a key; outlast does, and pays for it in its claim.
+
+`cargo run --release -p outlast-bench --bin deadlines` compares the deadlines of outlast with pgmq messages sent with a delay. Each scheduling transaction inserts a row of business data, and each handler updates it: outlast in the transaction that ends the deadline, pgmq in one transaction with `pgmq.delete` for each batch it read.
+
+| Load | What it does |
+| --- | --- |
+| spread | One producer schedules 300 deadlines, one every 20 ms, each due 1 s later |
+| wave | Eight producers schedule 1500 deadlines each, all due at the same moment 10 s after the start |
+
+| System | What it does |
+| --- | --- |
+| outlast-2 | Two processes, one `DeadlineWorker` each, with the default `WorkerConfig` |
+| outlast-2x16 | Two processes, 16 workers each on one pool: as many deadlines at once as pgmq |
+| pgmq | Two consumers of 16 at a time, as in `compare` |
+
+`late` is the time from the due time to the end of the handler.
+
+River ran in an earlier version of this harness (pull request #25 and the one that removed it). It was behind pgmq in every measure of both binaries, and behind or level with outlast at the same concurrency, so it is no longer run: the harness keeps the players that outlast has yet to beat.
 
 The [Bench workflow](../.github/workflows/bench.yml) runs it on a GitHub runner by hand, so that numbers come from a machine with nothing else on it. Compare numbers only within one run.

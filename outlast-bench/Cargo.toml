@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
+default-run = "outlast-bench"
 
 [dependencies]
 outlast = { path = "../outlast" }

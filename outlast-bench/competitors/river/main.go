@@ -99,6 +99,9 @@ func run(ctx context.Context, server string, round int, l load, maxWorkers int) 
 		log.Fatal(err)
 	}
 	name := fmt.Sprintf("river_%s_%d_%d", l.name, maxWorkers, round)
+	if _, err := admin.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+		log.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		log.Fatal(err)
 	}
@@ -196,6 +199,14 @@ func run(ctx context.Context, server string, round int, l load, maxWorkers int) 
 	time.Sleep(1500 * time.Millisecond)
 	after := stats(ctx, setup)
 	setup.Close()
+	admin, err = pgx.Connect(ctx, server+"/postgres")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+		log.Fatal(err)
+	}
+	admin.Close(ctx)
 
 	sorted := append([]int64(nil), rec.latencies...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })

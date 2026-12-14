@@ -34,6 +34,7 @@ jobs:
           ROUNDS: ${{ inputs.rounds }}
           LOAD_INPUT: ${{ inputs.load }}
         run: |
+          set -o pipefail
           if [ "$LOAD_INPUT" != all ]; then export LOAD="$LOAD_INPUT"; fi
           nproc
           cargo run --release -p outlast-bench | tee bench.txt
@@ -61,6 +62,7 @@ jobs:
           LOAD_INPUT: ${{ inputs.load }}
           IMAGE: postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
         run: |
+          set -o pipefail
           if [ "$LOAD_INPUT" != all ]; then export LOAD="$LOAD_INPUT"; fi
           nproc
           cargo run --release -p outlast-bench --bin compare | tee compare.txt

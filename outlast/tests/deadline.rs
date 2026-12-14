@@ -116,6 +116,7 @@ fn config(lease: Duration) -> WorkerConfig {
             first: Duration::from_secs(10),
             max: Duration::from_secs(60),
         },
+        concurrency: 1,
     }
 }
 
@@ -970,4 +971,55 @@ async fn make_due_now(pool: &PgPool, id: DeadlineId) {
         .execute(pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_running_worker_runs_as_many_deadlines_at_once_as_its_concurrency_and_each_once() {
+    let db = database().await;
+    let pool = db.pool().await;
+    for _ in 0..8 {
+        schedule(&pool, "reminder", &0, Duration::ZERO)
+            .await
+            .unwrap();
+    }
+    make_due(&pool).await;
+    let release = Arc::new(Notify::new());
+    let probe = Probe::new("w").held_until(&release);
+    let worker = DeadlineWorker::new(
+        db.pool().await,
+        probe.clone(),
+        WorkerConfig {
+            concurrency: 4,
+            ..config(Duration::from_secs(30))
+        },
+    );
+    let stop = Arc::new(Notify::new());
+    let stopping = stop.clone();
+    let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
+
+    eventually("four handlers run at once", || async {
+        (probe.calls.load(Ordering::SeqCst) == 4).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 4);
+
+    eventually("every deadline ran", || async {
+        release.notify_waiters();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM outlast_deadline")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        (left == 0).then_some(())
+    })
+    .await;
+    stop.notify_one();
+    within("the worker stops", running).await.unwrap();
+
+    let ran = effects_by_deadline(&pool).await;
+    assert_eq!(ran.len(), 8);
+    let mut ids: Vec<uuid::Uuid> = ran.iter().map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 8, "each deadline ran once: {ran:?}");
 }

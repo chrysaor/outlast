@@ -42,6 +42,7 @@ enum System {
     OutlastSlow,
     Outlast,
     OutlastWide,
+    OutlastConcurrent,
     Pgmq,
 }
 
@@ -51,6 +52,7 @@ impl System {
             System::OutlastSlow => "outlast-2-1s",
             System::Outlast => "outlast-2",
             System::OutlastWide => "outlast-2x16",
+            System::OutlastConcurrent => "outlast-2c16",
             System::Pgmq => "pgmq",
         }
     }
@@ -59,6 +61,10 @@ impl System {
         match self {
             System::OutlastSlow => WorkerConfig {
                 poll_interval: Duration::from_secs(1),
+                ..WorkerConfig::default()
+            },
+            System::OutlastConcurrent => WorkerConfig {
+                concurrency: EACH_TAKES,
                 ..WorkerConfig::default()
             },
             _ => WorkerConfig::default(),
@@ -207,7 +213,14 @@ async fn run(system: System, load: &Load) -> Outcome {
             System::Pgmq => tasks.push(pgmq_worker(db.pool().await, record.clone(), stop.clone())),
             _ => {
                 let workers = system.workers();
-                let pool = process_pool(&db, u32::try_from(workers).unwrap().max(8) + 1).await;
+                let pool = process_pool(
+                    &db,
+                    u32::try_from(workers * system.config().concurrency.max(1))
+                        .unwrap()
+                        .max(8)
+                        + 1,
+                )
+                .await;
                 for _ in 0..workers {
                     let worker =
                         DeadlineWorker::new(pool.clone(), Expire(record.clone()), system.config());
@@ -291,6 +304,7 @@ async fn main() {
         System::OutlastSlow,
         System::Outlast,
         System::OutlastWide,
+        System::OutlastConcurrent,
         System::Pgmq,
     ];
     let loads = [

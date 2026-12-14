@@ -49,6 +49,7 @@ The load idle publishes nothing for 10 s and reports the commits, WAL and flushe
 | outlast-2-1s | Two processes, one `DeadlineWorker` each, polling every second, the old default |
 | outlast-2 | Two processes, one `DeadlineWorker` each, with the default `WorkerConfig` |
 | outlast-2x16 | Two processes, 16 workers each on one pool: as many deadlines at once as pgmq |
+| outlast-2c16 | Two processes, one `DeadlineWorker` each, with `concurrency` 16 |
 | pgmq | Two consumers of 16 at a time, as in `compare` |
 
 `late` is the time from the due time to the end of the handler's write, before the deadline is deleted and its transaction commits, for every system. Both times are read from the clock of the database: the due time from `now()` where the deadline is scheduled, and the end of the write from `clock_timestamp()` in the statement that writes. The clock of the benchmark process takes no part, so a gap between it and the database does not move the numbers.

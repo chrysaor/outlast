@@ -23,6 +23,7 @@ Deadlines stored in PostgreSQL. You schedule and cancel a deadline in your own t
 - Calls outside the database can happen more than once. A handler runs again after a crash or after its lease ends, so make calls to other services idempotent.
 - The lease is not extended while a handler runs. A handler must finish within `WorkerConfig::lease`.
 - A deadline runs at its due time or later. `DeadlineWorker::run` checks every `WorkerConfig::poll_interval` when nothing is due.
+- `DeadlineWorker::run` takes up to `WorkerConfig::concurrency` due deadlines in one statement and runs them at the same time, each in a transaction of its own on a connection of its own. One that fails, leaves or is fenced does not touch the others. It takes the next ones when all of them are done, so a slow handler holds back the rest of its batch. `run_once` takes one.
 - Deadlines run oldest due first, with no other order between them.
 - Failed deadlines stay in the table until you run them again with `run_again` or delete them with `cancel`. outlast never does either by itself.
 - A handler must not `cancel` the deadline it runs. The worker then finds the deadline gone, treats the run as cancelled by someone else, and rolls it back.

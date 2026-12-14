@@ -276,6 +276,10 @@ pub struct WorkerConfig {
     pub max_attempts: u32,
     /// The delay before each retry.
     pub backoff: Backoff,
+    /// How many deadlines [`DeadlineWorker::run`] takes at once and runs at
+    /// the same time, each in a transaction of its own. 0 counts as 1. The
+    /// pool needs a connection for each.
+    pub concurrency: usize,
 }
 
 impl Default for WorkerConfig {
@@ -288,6 +292,7 @@ impl Default for WorkerConfig {
                 first: Duration::from_secs(1),
                 max: Duration::from_secs(300),
             },
+            concurrency: 1,
         }
     }
 }
@@ -377,15 +382,36 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     }
 
     async fn step(&self, outliving_panics: bool) -> Result<Option<Outcome>, sqlx::Error> {
-        let Some(claim) = self.claim().await? else {
+        let Some(claim) = self.claim(1).await?.pop() else {
             return Ok(None);
         };
+        self.finish(claim, outliving_panics).await.map(Some)
+    }
+
+    async fn steps(&self) -> Result<Option<usize>, sqlx::Error> {
+        let claims = self.claim(self.config.concurrency.max(1)).await?;
+        if claims.is_empty() {
+            return Ok(None);
+        }
+        let taken = claims.len();
+        let finished = futures_util::future::join_all(
+            claims.into_iter().map(|claim| self.finish(claim, true)),
+        )
+        .await;
+        for result in finished {
+            if let Err(error) = result {
+                tracing::warn!(%error, "outlast deadline step failed");
+            }
+        }
+        Ok(Some(taken))
+    }
+
+    async fn finish(&self, claim: Claim, outliving_panics: bool) -> Result<Outcome, sqlx::Error> {
         let id = claim.deadline.id;
         if claim.deadline.attempt > self.config.max_attempts {
             return self
                 .fail(&claim, "the lease of the last attempt ended")
-                .await
-                .map(Some);
+                .await;
         }
         let mut tx = self.pool.begin().await?;
         if let Err(error) = self
@@ -394,13 +420,10 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
         {
             tx.rollback().await?;
             if error.is::<Leave>() {
-                return self.leave(&claim).await.map(Some);
+                return self.leave(&claim).await;
             }
             tracing::warn!(deadline = %id.0, attempt = claim.deadline.attempt, %error, "deadline handler failed");
-            return self
-                .retry_or_fail(&claim, &error.to_string())
-                .await
-                .map(Some);
+            return self.retry_or_fail(&claim, &error.to_string()).await;
         }
         let done = sqlx::query("DELETE FROM outlast_deadline WHERE id = $1 AND lease_token = $2")
             .bind(id.0)
@@ -409,15 +432,18 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
             .await?;
         if done.rows_affected() == 1 {
             tx.commit().await?;
-            Ok(Some(Outcome::Completed(id)))
+            Ok(Outcome::Completed(id))
         } else {
             tx.rollback().await?;
             tracing::warn!(deadline = %id.0, "deadline was taken over or cancelled while it ran");
-            Ok(Some(Outcome::Fenced(id)))
+            Ok(Outcome::Fenced(id))
         }
     }
 
-    /// Runs deadlines until `shutdown` completes.
+    /// Runs deadlines until `shutdown` completes, as many at once as
+    /// [`WorkerConfig::concurrency`] says. It takes them in one statement
+    /// under one lease and runs each in a transaction of its own, so each
+    /// commits, retries or fails alone.
     ///
     /// A handler that panics is counted in [`DeadlineWorker::panics`], its
     /// transaction is rolled back, and its deadline is retried as if the
@@ -426,7 +452,7 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     /// end. Either way the worker goes on.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
         crate::worker::run_until(self.config.poll_interval, shutdown, &self.panics, || {
-            self.step(true)
+            self.steps()
         })
         .await;
     }
@@ -446,33 +472,37 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
         }
     }
 
-    async fn claim(&self) -> Result<Option<Claim>, sqlx::Error> {
+    async fn claim(&self, at_most: usize) -> Result<Vec<Claim>, sqlx::Error> {
         let lease_token = Uuid::new_v4();
-        let row: Option<(Uuid, String, Value, i32)> = sqlx::query_as(
+        let rows: Vec<(Uuid, String, Value, i32)> = sqlx::query_as(
             "UPDATE outlast_deadline d \
              SET lease_token = $1, lease_until = now() + make_interval(secs => $2), \
                  attempts = d.attempts + 1 \
-             WHERE d.id = ( \
+             WHERE d.id IN ( \
                  SELECT id FROM outlast_deadline \
                  WHERE failed_at IS NULL AND due_at <= now() AND kind = ANY($3) \
                    AND (lease_until IS NULL OR lease_until <= now()) \
-                 ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
+                 ORDER BY due_at LIMIT $4 FOR UPDATE SKIP LOCKED) \
              RETURNING d.id, d.kind, d.payload, d.attempts",
         )
         .bind(lease_token)
         .bind(self.config.lease.as_secs_f64())
         .bind(&self.kinds)
-        .fetch_optional(&self.pool)
+        .bind(i64::try_from(at_most).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
         .await?;
-        Ok(row.map(|(id, kind, payload, attempts)| Claim {
-            deadline: Deadline {
-                id: DeadlineId(id),
-                kind,
-                payload,
-                attempt: attempts.unsigned_abs(),
-            },
-            lease_token,
-        }))
+        Ok(rows
+            .into_iter()
+            .map(|(id, kind, payload, attempts)| Claim {
+                deadline: Deadline {
+                    id: DeadlineId(id),
+                    kind,
+                    payload,
+                    attempt: attempts.unsigned_abs(),
+                },
+                lease_token,
+            })
+            .collect())
     }
 
     async fn retry_or_fail(&self, claim: &Claim, error: &str) -> Result<Outcome, sqlx::Error> {

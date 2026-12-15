@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 80" width="300" height="80" role="img" aria-label="outlast">
+  <rect x="8" y="8" width="64" height="64" rx="14" fill="#087f5b"/>
+  <circle cx="40" cy="40" r="17" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" stroke-dasharray="71 36" transform="rotate(14 40 40)"/>
+  <circle cx="52" cy="28" r="5" fill="#ff922b"/>
+  <text x="90" y="56" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="46" font-weight="700" letter-spacing="-1"><tspan fill="#0ca678">out</tspan><tspan fill="#868e96">last</tspan></text>
+</svg>

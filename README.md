@@ -1,6 +1,10 @@
+<p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/logo.svg" alt="outlast" width="300"></p>
+
 # outlast
 
 outlast is a Rust library for the transactional outbox, the inbox, deadlines, sagas and an event store, on PostgreSQL. It is for services that run as several processes that can stop at any time. Every write that you start runs in your own transaction, so it commits or rolls back with your data. Workers in any number of processes take rows with `FOR UPDATE SKIP LOCKED` and a lease, and the database clock decides every time. It runs on `sqlx` and `tokio`, with no server of its own and no message broker.
+
+outlast stands on the transactional outbox pattern and on Pat Helland's *Life beyond Distributed Transactions*. It brings to Rust what NServiceBus and MassTransit give .NET, and what Oban and River showed about PostgreSQL as a queue: in your own transaction, with no broker.
 
 ## What it guarantees and what it does not
 

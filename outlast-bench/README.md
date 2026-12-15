@@ -42,6 +42,7 @@ The load idle publishes nothing for 10 s and reports the commits, WAL and flushe
 | Load | What it does |
 | --- | --- |
 | spread | One producer schedules 300 deadlines, one every 20 ms, each due 1 s later |
+| backlog | As spread, over 500,000 deadlines or messages already waiting, due in an hour and analyzed before the run |
 | wave | Eight producers schedule 1500 deadlines each, all due at the same moment 10 s after the start |
 
 | System | What it does |

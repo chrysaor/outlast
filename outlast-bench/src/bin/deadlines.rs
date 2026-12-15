@@ -124,6 +124,7 @@ struct Load {
     pause: Duration,
     after: Duration,
     together: bool,
+    waiting: i64,
 }
 
 struct Outcome {
@@ -301,6 +302,28 @@ async fn run(system: System, load: &Load) -> Outcome {
         Postgres::start(&migrations).await
     };
     let probe = db.pool().await;
+    if load.waiting > 0 {
+        let fill = match system {
+            System::Pgmq | System::PgmqConcurrent => {
+                "SELECT pgmq.send_batch('bench', ARRAY(SELECT jsonb_build_object('key', 'w' || g) \
+                 FROM generate_series(1, $1) g), 3600)"
+            }
+            _ => {
+                "INSERT INTO outlast_deadline (id, kind, payload, due_at, first_due_at) \
+                 SELECT gen_random_uuid(), 'bench', jsonb_build_object('key', 'w' || g), \
+                 now() + interval '1 hour', now() + interval '1 hour' FROM generate_series(1, $1) g"
+            }
+        };
+        sqlx::query(fill)
+            .bind(load.waiting)
+            .execute(&probe)
+            .await
+            .unwrap();
+        sqlx::raw_sql("VACUUM ANALYZE")
+            .execute(&probe)
+            .await
+            .unwrap();
+    }
     if statements {
         sqlx::query("CREATE EXTENSION pg_stat_statements")
             .execute(&probe)
@@ -452,6 +475,16 @@ async fn main() {
             pause: Duration::from_millis(20),
             after: Duration::from_secs(1),
             together: false,
+            waiting: 0,
+        },
+        Load {
+            name: "backlog",
+            producers: 1,
+            each: 300,
+            pause: Duration::from_millis(20),
+            after: Duration::from_secs(1),
+            together: false,
+            waiting: 500_000,
         },
         Load {
             name: "wave",
@@ -460,6 +493,7 @@ async fn main() {
             pause: Duration::ZERO,
             after: Duration::from_secs(10),
             together: true,
+            waiting: 0,
         },
     ];
     for load in loads

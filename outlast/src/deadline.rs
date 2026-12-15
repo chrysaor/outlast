@@ -267,13 +267,12 @@ pub struct WorkerConfig {
     /// How long a worker owns a deadline it took. After that another worker
     /// may take it, and the first worker's result is rejected.
     pub lease: Duration,
-    /// The longest [`DeadlineWorker::run`] waits when nothing is due. When
-    /// it last looked it saw the due time of the next deadline, it wakes at
-    /// that time if it comes first, so such a deadline runs at its due time
-    /// when a worker is free. The wait bounds how late it finds a deadline
-    /// scheduled after it looked, or one whose lease ended. The default,
-    /// 100 ms, costs each idle worker about ten transactions a second that
-    /// write nothing.
+    /// The longest [`DeadlineWorker::run`] waits when nothing is due. Each
+    /// time it takes deadlines it also reads the due time of the next one
+    /// within this interval, and wakes then, so a deadline it saw runs at its
+    /// due time when a worker is free. Any other deadline waits for its next
+    /// look, at most this long. The default, 100 ms, costs each idle worker
+    /// about ten transactions a second that write nothing.
     pub poll_interval: Duration,
     /// The number of attempts before a deadline is marked failed.
     pub max_attempts: u32,
@@ -500,28 +499,30 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
              UNION ALL \
              SELECT NULL, NULL, NULL, NULL, EXTRACT(EPOCH FROM min(due_at) - now())::float8 \
              FROM outlast_deadline \
-             WHERE failed_at IS NULL AND due_at > now() AND kind = ANY($3)",
+             WHERE failed_at IS NULL AND kind = ANY($3) \
+               AND due_at > now() AND due_at <= now() + make_interval(secs => $5)",
         )
         .bind(lease_token)
         .bind(self.config.lease.as_secs_f64())
         .bind(&self.kinds)
         .bind(i64::try_from(at_most).unwrap_or(i64::MAX))
+        .bind(self.config.poll_interval.as_secs_f64().min(1e9))
         .fetch_all(&self.pool)
         .await?;
         let mut claims = Vec::with_capacity(rows.len());
         let mut next = None;
         for row in rows {
             match row {
-                (Some(id), Some(kind), Some(payload), Some(attempts), _) => claims.push(Claim {
+                (Some(id), kind, payload, attempts, _) => claims.push(Claim {
                     deadline: Deadline {
                         id: DeadlineId(id),
-                        kind,
-                        payload,
-                        attempt: attempts.unsigned_abs(),
+                        kind: kind.unwrap_or_default(),
+                        payload: payload.unwrap_or_default(),
+                        attempt: attempts.unwrap_or_default().unsigned_abs(),
                     },
                     lease_token,
                 }),
-                (.., in_seconds) => {
+                (None, .., in_seconds) => {
                     next = in_seconds.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
                 }
             }

@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `deadline::DeadlineWorker::run` sleeps until the due time of the next deadline it saw when that comes before `WorkerConfig::poll_interval`, so such a deadline runs at its due time and not at the next poll. The statement that takes due deadlines reads that due time too, without a round trip of its own.
+- `deadline::DeadlineWorker::run` sleeps until the due time of the next deadline it saw when that comes before `WorkerConfig::poll_interval`, so such a deadline runs at its due time and not at the next poll. The statement that takes due deadlines, in `run` and in `run_once`, reads that due time too, without a round trip of its own and looking no further ahead than `poll_interval`.
 - `deadline::DeadlineWorker::run` runs several deadlines at the same time, as many as the new field `WorkerConfig::concurrency` says, each in a transaction of its own. It takes them in one statement. `run_once` is as it was.
 - `deadline::WorkerConfig` has the field `concurrency`, 1 in `WorkerConfig::default()`. Code that names every field of the struct adds it.
 - The default `deadline::WorkerConfig::poll_interval` is 100 ms, down from 1 s, as for the outbox: a due deadline no longer waits up to a second for an idle worker. Each idle worker now runs about ten transactions a second that write nothing and flush nothing, in place of one. Set `poll_interval` to keep the old wait.

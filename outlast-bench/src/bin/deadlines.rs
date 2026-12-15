@@ -260,10 +260,8 @@ async fn run(system: System, load: &Load) -> Outcome {
             .await
             .unwrap();
     }
-    if statements {
-        if !load.together {
-            reset_statements(&probe).await;
-        }
+    if statements && !load.together {
+        reset_statements(&probe).await;
     }
     let expected = load.producers * load.each;
     let record = Record::new(expected);

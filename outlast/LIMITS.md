@@ -119,6 +119,7 @@ What the source says before any measurement:
 - A deadline worker commits twice for each deadline, once to take it and once for the handler with the delete.
 - A step of a saga is one transaction of yours that writes the inbox record, the row of the instance, a row of the outbox for each command and the deadline.
 - A worker with nothing to do sends one query for each poll interval.
+- The statement that takes due deadlines filters them by kind. On a table that PostgreSQL has not analyzed, such as a new one that receives many deadlines at once, the planner guesses that few rows match, and each claim sorts every due deadline in place of reading the first ones of the index, about 1 ms for 12,000 due deadlines. It ends when autovacuum analyzes the table, which it does after about 10% of the rows change, or when you run `ANALYZE outlast_deadline` yourself.
 
 ## What no test covers
 

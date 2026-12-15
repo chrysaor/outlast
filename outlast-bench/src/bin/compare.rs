@@ -7,7 +7,9 @@ use outlast_testkit::Postgres;
 #[path = "../shared.rs"]
 mod shared;
 
-use shared::{Record, Stop, median, micros, percentile, stats};
+use shared::{
+    Record, Stop, median, micros, percentile, print_statements, reset_statements, start, stats,
+};
 use sqlx::PgPool;
 
 const PGMQ: &str = include_str!("../../competitors/pgmq/pgmq.sql");
@@ -182,8 +184,12 @@ async fn run(system: System, load: &Load) -> Outcome {
             .chain(std::iter::once(WALLET))
             .collect(),
     };
-    let db = Postgres::start(&migrations).await;
+    let statements = std::env::var_os("STATEMENTS").is_some();
+    let db = start(&migrations, statements).await;
     let probe = db.pool().await;
+    if statements {
+        reset_statements(&probe).await;
+    }
     let expected = load.producers * load.each;
     let record = Record::new(expected);
     let finished = record.done.notified();
@@ -264,6 +270,9 @@ async fn run(system: System, load: &Load) -> Outcome {
     }
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let after = stats(&probe).await;
+    if statements && expected > 0 {
+        print_statements(&probe, system.name(), "message", expected).await;
+    }
     probe.close().await;
 
     let mut sorted = record.latencies.lock().unwrap().clone();

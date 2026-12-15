@@ -13,7 +13,7 @@ on:
         options: [all, trickle, burst, idle, spread, backlog, wave]
         default: all
       statements:
-        description: Print the time of each SQL statement in the deadline runs, from pg_stat_statements
+        description: Print the time of each SQL statement in the compare and deadline runs, from pg_stat_statements
         type: boolean
         default: false
       analyze:

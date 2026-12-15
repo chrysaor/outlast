@@ -196,10 +196,12 @@ async fn reset_statements(pool: &PgPool) {
         .unwrap();
 }
 
+type StatementRow = (bool, i64, f64, f64, f64, i64, i64, String);
+
 async fn print_statements(pool: &PgPool, system: System, deadlines: usize) {
-    let rows: Vec<(bool, i64, f64, f64, i64, i64, String)> = sqlx::query_as(
+    let rows: Vec<StatementRow> = sqlx::query_as(
         "SELECT toplevel, calls, total_exec_time + total_plan_time, \
-                (total_exec_time + total_plan_time) / calls, rows, \
+                (total_exec_time + total_plan_time) / calls, total_plan_time / calls, rows, \
                 shared_blks_hit + shared_blks_read, regexp_replace(query, '\\s+', ' ', 'g') \
          FROM pg_stat_statements \
          WHERE calls > 0 AND query NOT LIKE '%pg_stat_statements%' AND query NOT LIKE '%pg_stat_database%' \
@@ -222,15 +224,16 @@ async fn print_statements(pool: &PgPool, system: System, deadlines: usize) {
         all,
         all / deadlines as f64
     );
-    println!("   top   calls    total ms  mean ms  rows/call  blks/call  query");
-    for (top, calls, total, mean, rows, blocks, query) in rows {
+    println!("   top   calls    total ms  mean ms  plan ms  rows/call  blks/call  query");
+    for (top, calls, total, mean, plan, rows, blocks, query) in rows {
         let query: String = query.chars().take(110).collect();
         println!(
-            "   {:<4} {:>7} {:>10.1} {:>8.3} {:>9.1} {:>10.1}  {}",
+            "   {:<4} {:>7} {:>10.1} {:>8.3} {:>8.3} {:>9.1} {:>10.1}  {}",
             if top { "yes" } else { "no" },
             calls,
             total,
             mean,
+            plan,
             rows as f64 / calls as f64,
             blocks as f64 / calls as f64,
             query
@@ -370,6 +373,9 @@ async fn run(system: System, load: &Load) -> Outcome {
         !load.together || database_now(&probe).await < wave,
         "the producers finished after the wave was due"
     );
+    if std::env::var_os("ANALYZE").is_some() {
+        sqlx::raw_sql("ANALYZE").execute(&probe).await.unwrap();
+    }
     if statements && load.together {
         reset_statements(&probe).await;
     }

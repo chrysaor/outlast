@@ -251,6 +251,10 @@ pub trait DeadlineHandler: Send + Sync {
     /// another attempt. A handler that returns after its lease ended, once
     /// another worker took the deadline over, is rolled back too.
     ///
+    /// The default [`DeadlineHandler::handle_many`] calls it for several
+    /// deadlines in one transaction. There they share `now()`, settings made
+    /// with `SET LOCAL`, and every lock until the last of them is done.
+    ///
     /// Do not [`cancel`] the running deadline from its own handler. The
     /// worker would find the deadline gone, take the run for a cancellation
     /// by someone else, and roll it back.
@@ -259,13 +263,49 @@ pub trait DeadlineHandler: Send + Sync {
         conn: &mut PgConnection,
         deadline: &Deadline,
     ) -> impl Future<Output = Result<(), BoxError>> + Send;
+
+    /// Runs several deadlines in `conn`, one transaction that removes them
+    /// all when it commits. [`DeadlineWorker::run`] calls it only when
+    /// [`WorkerConfig::batch`] is above 1, so that a handler can do the work
+    /// of many deadlines in a few statements. The default calls
+    /// [`DeadlineHandler::handle`] for each in turn.
+    ///
+    /// When it returns an error or panics, or one of the deadlines was taken
+    /// over or cancelled, or stays locked by another transaction for about
+    /// 60 ms after the batch ended, the worker rolls the whole transaction
+    /// back. It never waits for such a lock. It then runs each
+    /// deadline that it still holds alone with [`DeadlineHandler::handle`],
+    /// one after another, so that each commits, retries, fails or leaves on
+    /// its own, and answers [`Outcome::Fenced`] for the others.
+    ///
+    /// Nothing of a batch that fails commits, but what it did outside the
+    /// database stays done: a deadline that then succeeds alone made its
+    /// calls to other services twice, because another deadline of its batch
+    /// failed. Make those calls idempotent. Take the locks of your own rows
+    /// in one order, for example by id, so that two batches do not deadlock.
+    /// Do not [`cancel`] a deadline of the batch, or the whole batch runs
+    /// again.
+    fn handle_many(
+        &self,
+        conn: &mut PgConnection,
+        deadlines: &[Deadline],
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        async move {
+            for deadline in deadlines {
+                self.handle(conn, deadline).await?;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// How a [`DeadlineWorker`] takes and retries deadlines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkerConfig {
     /// How long a worker owns a deadline it took. After that another worker
-    /// may take it, and the first worker's result is rejected.
+    /// may take it, and the first worker's result is rejected. With
+    /// [`WorkerConfig::batch`] above 1 it covers the whole batch and, when
+    /// the batch fails, each of its deadlines that then runs alone.
     pub lease: Duration,
     /// The longest [`DeadlineWorker::run`] waits when nothing is due. Each
     /// time it takes deadlines it also reads the due time of the next one
@@ -282,6 +322,15 @@ pub struct WorkerConfig {
     /// the same time, each in a transaction of its own. 0 counts as 1. The
     /// pool needs a connection for each.
     pub concurrency: usize,
+    /// How many deadlines each of those runs hands to
+    /// [`DeadlineHandler::handle_many`] in one transaction. 0 and 1 run each
+    /// deadline alone with [`DeadlineHandler::handle`]. A larger batch takes
+    /// fewer round trips for each deadline, and a failure in it runs its
+    /// deadlines again alone, one after another, on the same one connection.
+    /// It gains most when `handle_many` is overridden to do the work of the
+    /// batch in a few statements; the default still runs the handlers one
+    /// after another, within one lease.
+    pub batch: usize,
 }
 
 impl Default for WorkerConfig {
@@ -295,6 +344,7 @@ impl Default for WorkerConfig {
                 max: Duration::from_secs(300),
             },
             concurrency: 1,
+            batch: 1,
         }
     }
 }
@@ -341,7 +391,7 @@ impl std::fmt::Display for Leave {
 
 impl std::error::Error for Leave {}
 
-/// Takes due deadlines one at a time and runs them through a handler.
+/// Takes due deadlines and runs them through a handler.
 ///
 /// Any number of workers, in any number of processes, can share one table.
 pub struct DeadlineWorker<H> {
@@ -351,6 +401,15 @@ pub struct DeadlineWorker<H> {
     config: WorkerConfig,
     panics: Panics,
 }
+
+const BATCH_DELETE_PAUSES: [Duration; 6] = [
+    Duration::from_millis(1),
+    Duration::from_millis(2),
+    Duration::from_millis(4),
+    Duration::from_millis(8),
+    Duration::from_millis(16),
+    Duration::from_millis(32),
+];
 
 type ClaimRow = (
     Option<Uuid>,
@@ -399,20 +458,136 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     }
 
     async fn steps(&self) -> Result<Duration, sqlx::Error> {
-        let (claims, next) = self.claim(self.config.concurrency.max(1)).await?;
+        let batch = self.config.batch.max(1);
+        let (claims, next) = self
+            .claim(self.config.concurrency.max(1).saturating_mul(batch))
+            .await?;
         if claims.is_empty() {
             return Ok(next.unwrap_or(Duration::MAX));
         }
+        let mut batches = Vec::new();
+        let mut claims = claims.into_iter().peekable();
+        while claims.peek().is_some() {
+            batches.push(claims.by_ref().take(batch).collect::<Vec<_>>());
+        }
         let finished = futures_util::future::join_all(
-            claims.into_iter().map(|claim| self.finish(claim, true)),
+            batches.into_iter().map(|batch| self.finish_many(batch)),
         )
         .await;
-        for result in finished {
+        for result in finished.into_iter().flatten() {
             if let Err(error) = result {
                 tracing::warn!(%error, "outlast deadline step failed");
             }
         }
         Ok(Duration::ZERO)
+    }
+
+    async fn finish_many(&self, claims: Vec<Claim>) -> Vec<Result<Outcome, sqlx::Error>> {
+        let (claims, spent): (Vec<_>, Vec<_>) = claims
+            .into_iter()
+            .partition(|claim| claim.deadline.attempt <= self.config.max_attempts);
+        let mut outcomes = Vec::with_capacity(claims.len() + spent.len());
+        for claim in spent {
+            outcomes.push(self.finish(claim, true).await);
+        }
+        let alone = if claims.len() > 1 {
+            match self.run_together(&claims).await {
+                Ok(None) => {
+                    outcomes.extend(
+                        claims
+                            .iter()
+                            .map(|claim| Ok(Outcome::Completed(claim.deadline.id))),
+                    );
+                    return outcomes;
+                }
+                Ok(Some(still_held)) => {
+                    let (held, lost): (Vec<_>, Vec<_>) = claims
+                        .into_iter()
+                        .partition(|claim| still_held.contains(&claim.deadline.id.0));
+                    outcomes.extend(
+                        lost.iter()
+                            .map(|claim| Ok(Outcome::Fenced(claim.deadline.id))),
+                    );
+                    held
+                }
+                Err(error) => {
+                    outcomes.push(Err(error));
+                    return outcomes;
+                }
+            }
+        } else {
+            claims
+        };
+        for claim in alone {
+            outcomes.push(self.finish(claim, true).await);
+        }
+        outcomes
+    }
+
+    async fn run_together(&self, claims: &[Claim]) -> Result<Option<Vec<Uuid>>, sqlx::Error> {
+        let deadlines: Vec<Deadline> = claims.iter().map(|c| c.deadline.clone()).collect();
+        let ids: Vec<Uuid> = deadlines.iter().map(|d| d.id.0).collect();
+        let lease_token = claims[0].lease_token;
+        let mut tx = self.pool.begin().await?;
+        match self
+            .panics
+            .caught(self.handler.handle_many(&mut tx, &deadlines))
+            .await
+        {
+            Ok(Ok(())) => {
+                let mut deleted = 0;
+                let mut pauses = BATCH_DELETE_PAUSES.iter();
+                loop {
+                    let (gone, locked): (i64, i64) = sqlx::query_as(
+                        "WITH gone AS ( \
+                             DELETE FROM outlast_deadline WHERE id IN ( \
+                                 SELECT id FROM outlast_deadline \
+                                 WHERE id = ANY($1) AND lease_token = $2 \
+                                 FOR UPDATE SKIP LOCKED) \
+                             RETURNING 1) \
+                         SELECT (SELECT count(*) FROM gone), \
+                                (SELECT count(*) FROM outlast_deadline \
+                                 WHERE id = ANY($1) AND lease_token = $2) - (SELECT count(*) FROM gone)",
+                    )
+                    .bind(&ids)
+                    .bind(lease_token)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    deleted += usize::try_from(gone).unwrap_or(0);
+                    match pauses.next() {
+                        Some(pause) if locked > 0 => tokio::time::sleep(*pause).await,
+                        _ => break,
+                    }
+                }
+                if deleted == ids.len() {
+                    tx.commit().await?;
+                    return Ok(None);
+                }
+                tracing::warn!(
+                    deadlines = ids.len(),
+                    "a deadline of a batch was taken over, cancelled or locked while the batch ran; the batch runs again one deadline at a time"
+                );
+            }
+            Ok(Err(error)) => tracing::warn!(
+                deadlines = ids.len(),
+                %error,
+                "deadline batch failed; it runs again one deadline at a time"
+            ),
+            Err(panicked) => tracing::warn!(
+                deadlines = ids.len(),
+                %panicked,
+                "deadline batch panicked; it runs again one deadline at a time"
+            ),
+        }
+        tx.rollback().await?;
+        let still_held = sqlx::query_scalar(
+            "SELECT id FROM outlast_deadline WHERE id = ANY($1) AND lease_token = $2",
+        )
+        .bind(&ids)
+        .bind(lease_token)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(Some(still_held))
     }
 
     async fn finish(&self, claim: Claim, outliving_panics: bool) -> Result<Outcome, sqlx::Error> {
@@ -451,8 +626,10 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
 
     /// Runs deadlines until `shutdown` completes, as many at once as
     /// [`WorkerConfig::concurrency`] says. It takes them in one statement
-    /// under one lease and runs each in a transaction of its own, so each
-    /// commits, retries or fails alone.
+    /// under one lease. With [`WorkerConfig::batch`] at 1 it runs each in a
+    /// transaction of its own, so each commits, retries or fails alone; with
+    /// a larger batch it runs each group in one transaction, as
+    /// [`DeadlineHandler::handle_many`] says.
     ///
     /// A handler that panics is counted in [`DeadlineWorker::panics`], its
     /// transaction is rolled back, and its deadline is retried as if the

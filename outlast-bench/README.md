@@ -59,4 +59,6 @@ The load idle publishes nothing for 10 s and reports the commits, WAL and flushe
 
 River ran in an earlier version of this harness (pull request #25 and the one that removed it). It was behind pgmq in every measure of both binaries, and behind or level with outlast at the same concurrency, so it is no longer run: the harness keeps the players that outlast has yet to beat.
 
+`SYSTEMS` takes a comma separated list of the names above and runs only those. With `STATEMENTS` set, each run of `deadlines` starts its server with `pg_stat_statements`, tracking nested statements too, and prints the statements that took the most time on the server after it, with their calls, time, rows and buffers: for the wave it counts from the moment the producers finish, so it shows what draining the wave costs. The time is the server's alone, planning included; the round trips and the commits wait on the disk are not in it.
+
 The [Bench workflow](../.github/workflows/bench.yml) runs it on a GitHub runner by hand, so that numbers come from a machine with nothing else on it. Compare numbers only within one run.

@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/logo.svg" alt="" width="120"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/logo.svg" alt="outlast" width="300"></p>
 
 # outlast
 

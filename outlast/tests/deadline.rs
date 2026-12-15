@@ -1462,3 +1462,73 @@ async fn the_deadlines_of_a_failed_batch_run_alone_one_after_another() {
     assert_eq!(batcher.alone.load(Ordering::SeqCst), 4);
     assert_eq!(batcher.most_alone_at_once.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_whose_deadline_is_locked_for_a_moment_commits_without_running_again() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        ids.push(
+            schedule(&pool, "reminder", &0, Duration::ZERO)
+                .await
+                .unwrap(),
+        );
+    }
+    make_due(&pool).await;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let batcher = Batcher::default().held(&entered, &release);
+    let worker = DeadlineWorker::new(
+        db.pool().await,
+        batcher.clone(),
+        WorkerConfig {
+            batch: 8,
+            ..config(Duration::from_secs(30))
+        },
+    );
+    let stop = Arc::new(Notify::new());
+    let stopping = stop.clone();
+    let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
+
+    within("the batch runs", entered.notified()).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM outlast_deadline WHERE id = $1 FOR UPDATE")
+        .bind(ids[1].0)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    release.notify_one();
+    within("the batch skips the locked deadline", async {
+        loop {
+            let skipped: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE state = 'idle in transaction' \
+                   AND query LIKE '%DELETE FROM outlast_deadline WHERE id IN%')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if skipped {
+                break;
+            }
+        }
+    })
+    .await;
+    let seen: Vec<(i32, String, String)> = sqlx::query_as("SELECT pid, state, left(query, 60) FROM pg_stat_activity WHERE backend_type = 'client backend'").fetch_all(&pool).await.unwrap();
+    eprintln!("DEBUG {seen:#?}");
+    holder.commit().await.unwrap();
+    none_left(&pool).await;
+    eprintln!(
+        "DEBUG batches={:?} alone={}",
+        batcher.batches.lock().unwrap(),
+        batcher.alone.load(Ordering::SeqCst)
+    );
+    stop.notify_one();
+    within("the worker stops", running).await.unwrap();
+
+    assert_eq!(batcher.batches.lock().unwrap().clone(), vec![3]);
+    assert_eq!(batcher.alone.load(Ordering::SeqCst), 0);
+    let ran = effects_by_deadline(&pool).await;
+    assert_eq!(ran.len(), 3, "each ran once, in the batch: {ran:?}");
+}

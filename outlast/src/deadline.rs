@@ -271,8 +271,9 @@ pub trait DeadlineHandler: Send + Sync {
     /// [`DeadlineHandler::handle`] for each in turn.
     ///
     /// When it returns an error or panics, or one of the deadlines was taken
-    /// over, cancelled or locked by another transaction when the batch ended,
-    /// the worker rolls the whole transaction back. It then runs each
+    /// over or cancelled, or stays locked by another transaction for about
+    /// 60 ms after the batch ended, the worker rolls the whole transaction
+    /// back. It never waits for such a lock. It then runs each
     /// deadline that it still holds alone with [`DeadlineHandler::handle`],
     /// one after another, so that each commits, retries, fails or leaves on
     /// its own, and answers [`Outcome::Fenced`] for the others.
@@ -401,6 +402,15 @@ pub struct DeadlineWorker<H> {
     panics: Panics,
 }
 
+const BATCH_DELETE_PAUSES: [Duration; 6] = [
+    Duration::from_millis(1),
+    Duration::from_millis(2),
+    Duration::from_millis(4),
+    Duration::from_millis(8),
+    Duration::from_millis(16),
+    Duration::from_millis(32),
+];
+
 type ClaimRow = (
     Option<Uuid>,
     Option<String>,
@@ -525,16 +535,31 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
             .await
         {
             Ok(Ok(())) => {
-                let done = sqlx::query(
-                    "DELETE FROM outlast_deadline WHERE id IN ( \
-                         SELECT id FROM outlast_deadline WHERE id = ANY($1) AND lease_token = $2 \
-                         FOR UPDATE SKIP LOCKED)",
-                )
-                .bind(&ids)
-                .bind(lease_token)
-                .execute(&mut *tx)
-                .await?;
-                if done.rows_affected() == u64::try_from(ids.len()).unwrap_or(u64::MAX) {
+                let mut deleted = 0;
+                let mut pauses = BATCH_DELETE_PAUSES.iter();
+                loop {
+                    let (gone, locked): (i64, i64) = sqlx::query_as(
+                        "WITH gone AS ( \
+                             DELETE FROM outlast_deadline WHERE id IN ( \
+                                 SELECT id FROM outlast_deadline \
+                                 WHERE id = ANY($1) AND lease_token = $2 \
+                                 FOR UPDATE SKIP LOCKED) \
+                             RETURNING 1) \
+                         SELECT (SELECT count(*) FROM gone), \
+                                (SELECT count(*) FROM outlast_deadline \
+                                 WHERE id = ANY($1) AND lease_token = $2) - (SELECT count(*) FROM gone)",
+                    )
+                    .bind(&ids)
+                    .bind(lease_token)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    deleted += usize::try_from(gone).unwrap_or(0);
+                    match pauses.next() {
+                        Some(pause) if locked > 0 => tokio::time::sleep(*pause).await,
+                        _ => break,
+                    }
+                }
+                if deleted == ids.len() {
                     tx.commit().await?;
                     return Ok(None);
                 }

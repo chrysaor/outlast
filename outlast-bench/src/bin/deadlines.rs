@@ -8,7 +8,7 @@ use sqlx::{PgConnection, PgPool};
 #[path = "../shared.rs"]
 mod shared;
 
-use shared::{Record, Stop, median, percentile, stats};
+use shared::{Record, Stop, median, percentile, print_statements, reset_statements, start, stats};
 
 const PGMQ: &str = include_str!("../../competitors/pgmq/pgmq.sql");
 const WALLET: &str = "CREATE TABLE wallet (id text PRIMARY KEY, balance bigint NOT NULL)";
@@ -190,58 +190,6 @@ fn pgmq_worker(pool: PgPool, record: Record, stop: Stop) -> tokio::task::JoinHan
     })
 }
 
-async fn reset_statements(pool: &PgPool) {
-    sqlx::query("SELECT pg_stat_statements_reset()")
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
-type StatementRow = (bool, i64, f64, f64, f64, i64, i64, String);
-
-async fn print_statements(pool: &PgPool, system: System, deadlines: usize) {
-    let rows: Vec<StatementRow> = sqlx::query_as(
-        "SELECT toplevel, calls, total_exec_time + total_plan_time, \
-                (total_exec_time + total_plan_time) / calls, total_plan_time / calls, rows, \
-                shared_blks_hit + shared_blks_read, regexp_replace(query, '\\s+', ' ', 'g') \
-         FROM pg_stat_statements \
-         WHERE calls > 0 AND query NOT LIKE '%pg_stat_statements%' AND query NOT LIKE '%pg_stat_database%' \
-           AND query NOT LIKE '%pg_stat_wal%' AND query NOT LIKE '%pg_stat_io%' \
-         ORDER BY total_exec_time + total_plan_time DESC LIMIT 12",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let all: f64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(total_exec_time + total_plan_time), 0)::float8 FROM pg_stat_statements \
-         WHERE toplevel AND query NOT LIKE '%pg_stat_statements%'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    println!(
-        "-- {} statements: top level {:.0} ms in all, {:.3} ms per deadline",
-        system.name(),
-        all,
-        all / deadlines as f64
-    );
-    println!("   top   calls    total ms  mean ms  plan ms  rows/call  blks/call  query");
-    for (top, calls, total, mean, plan, rows, blocks, query) in rows {
-        let query: String = query.chars().take(110).collect();
-        println!(
-            "   {:<4} {:>7} {:>10.1} {:>8.3} {:>8.3} {:>9.1} {:>10.1}  {}",
-            if top { "yes" } else { "no" },
-            calls,
-            total,
-            mean,
-            plan,
-            rows as f64 / calls as f64,
-            blocks as f64 / calls as f64,
-            query
-        );
-    }
-}
-
 async fn database_now(conn: impl sqlx::PgExecutor<'_>) -> i64 {
     sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1e6)::int8")
         .fetch_one(conn)
@@ -288,19 +236,7 @@ async fn run(system: System, load: &Load) -> Outcome {
             .collect(),
     };
     let statements = std::env::var_os("STATEMENTS").is_some();
-    let db = if statements {
-        Postgres::start_with(
-            &migrations,
-            &[
-                ("shared_preload_libraries", "pg_stat_statements"),
-                ("pg_stat_statements.track", "all"),
-                ("pg_stat_statements.track_planning", "on"),
-            ],
-        )
-        .await
-    } else {
-        Postgres::start(&migrations).await
-    };
+    let db = start(&migrations, statements).await;
     let probe = db.pool().await;
     if load.waiting > 0 {
         let fill = match system {
@@ -325,10 +261,6 @@ async fn run(system: System, load: &Load) -> Outcome {
             .unwrap();
     }
     if statements {
-        sqlx::query("CREATE EXTENSION pg_stat_statements")
-            .execute(&probe)
-            .await
-            .unwrap();
         if !load.together {
             reset_statements(&probe).await;
         }
@@ -415,7 +347,7 @@ async fn run(system: System, load: &Load) -> Outcome {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let after = stats(&probe).await;
     if statements {
-        print_statements(&probe, system, expected).await;
+        print_statements(&probe, system.name(), "deadline", expected).await;
     }
     probe.close().await;
 

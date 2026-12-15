@@ -35,6 +35,29 @@ impl DeadlineHandler for Expire {
             .handled_at(deadline.payload["due"].as_i64().unwrap(), at);
         Ok(())
     }
+
+    async fn handle_many(
+        &self,
+        conn: &mut PgConnection,
+        deadlines: &[Deadline],
+    ) -> Result<(), BoxError> {
+        let keys: Vec<&str> = deadlines
+            .iter()
+            .map(|d| d.payload["key"].as_str().unwrap_or_default())
+            .collect();
+        let at: Vec<i64> = sqlx::query_scalar(
+            "UPDATE wallet SET balance = balance - 1 WHERE id = ANY($1) RETURNING (EXTRACT(EPOCH FROM clock_timestamp()) * 1e6)::int8",
+        )
+        .bind(&keys)
+        .fetch_all(conn)
+        .await?;
+        let at = at.into_iter().max().unwrap_or_default();
+        for deadline in deadlines {
+            self.0
+                .handled_at(deadline.payload["due"].as_i64().unwrap(), at);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,6 +66,8 @@ enum System {
     Outlast,
     OutlastWide,
     OutlastConcurrent,
+    OutlastBatch,
+    OutlastBatchConcurrent,
     Pgmq,
 }
 
@@ -53,6 +78,8 @@ impl System {
             System::Outlast => "outlast-2",
             System::OutlastWide => "outlast-2x16",
             System::OutlastConcurrent => "outlast-2c16",
+            System::OutlastBatch => "outlast-2b16",
+            System::OutlastBatchConcurrent => "outlast-2c4b16",
             System::Pgmq => "pgmq",
         }
     }
@@ -65,6 +92,15 @@ impl System {
             },
             System::OutlastConcurrent => WorkerConfig {
                 concurrency: EACH_TAKES,
+                ..WorkerConfig::default()
+            },
+            System::OutlastBatch => WorkerConfig {
+                batch: EACH_TAKES,
+                ..WorkerConfig::default()
+            },
+            System::OutlastBatchConcurrent => WorkerConfig {
+                concurrency: 4,
+                batch: EACH_TAKES,
                 ..WorkerConfig::default()
             },
             _ => WorkerConfig::default(),
@@ -305,6 +341,8 @@ async fn main() {
         System::Outlast,
         System::OutlastWide,
         System::OutlastConcurrent,
+        System::OutlastBatch,
+        System::OutlastBatchConcurrent,
         System::Pgmq,
     ];
     let loads = [

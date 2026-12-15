@@ -147,6 +147,7 @@ fn worker(pool: PgPool, saga: Counter) -> DeadlineWorker<Timeouts<Counter>> {
                 max: Duration::from_secs(60),
             },
             concurrency: 1,
+            batch: 1,
         },
     )
 }

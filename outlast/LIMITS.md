@@ -61,7 +61,8 @@ No module moves work it gave up on to another table.
 
 ## The worker loop
 
-- A deadline worker takes one row at a time. `DeadlineWorker::run` does the next handler only when the one before returned. To do more at once, run more workers. `Dispatcher::run` sends as many messages at once as `DispatcherConfig::concurrency` says, 1 when you change nothing, all on the task that called it.
+- `DeadlineWorker::run` runs as many deadlines at once as `WorkerConfig::concurrency` says, 1 when you change nothing, and takes the next ones only when all of them returned. `run_once` takes one row.
+- A batch of `WorkerConfig::batch` deadlines that fails runs again one deadline at a time, so one deadline that keeps failing costs its whole batch a second run on every attempt. `Dispatcher::run` sends as many messages at once as `DispatcherConfig::concurrency` says, 1 when you change nothing, all on the task that called it.
 - `run` does not stop a step in the middle. A send or a handler that hangs keeps its worker from doing anything else and from seeing the shutdown.
 - `run` outlives a panic only in a process that unwinds. A process built with `panic = "abort"` ends at the first panic, and its rows wait for their leases and for another process.
 - `run` catches a panic of a transport or a handler and retries the row. It does not repair what the panic left behind: a lock that the transport or the handler holds in its own fields stays poisoned, and a value it changed halfway stays that way, for the next send or run.

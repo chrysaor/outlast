@@ -117,6 +117,7 @@ fn config(lease: Duration) -> WorkerConfig {
             max: Duration::from_secs(60),
         },
         concurrency: 1,
+        batch: 1,
     }
 }
 
@@ -1055,4 +1056,152 @@ async fn a_running_worker_wakes_at_the_due_time_it_saw_and_not_at_its_next_poll(
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+#[derive(Clone, Default)]
+struct Batcher {
+    batches: Arc<Mutex<Vec<usize>>>,
+    alone: Arc<AtomicUsize>,
+}
+
+impl Batcher {
+    async fn record(conn: &mut PgConnection, deadline: &Deadline) -> Result<(), BoxError> {
+        sqlx::query("INSERT INTO effect (deadline_id, worker, attempt) VALUES ($1, 'b', $2)")
+            .bind(deadline.id.0)
+            .bind(i32::try_from(deadline.attempt)?)
+            .execute(&mut *conn)
+            .await?;
+        if deadline.payload == 1 {
+            return Err("the poisoned deadline failed".into());
+        }
+        Ok(())
+    }
+}
+
+impl DeadlineHandler for Batcher {
+    fn kinds(&self) -> Vec<String> {
+        vec!["reminder".to_owned()]
+    }
+
+    async fn handle(&self, conn: &mut PgConnection, deadline: &Deadline) -> Result<(), BoxError> {
+        self.alone.fetch_add(1, Ordering::SeqCst);
+        Batcher::record(conn, deadline).await
+    }
+
+    async fn handle_many(
+        &self,
+        conn: &mut PgConnection,
+        deadlines: &[Deadline],
+    ) -> Result<(), BoxError> {
+        self.batches.lock().unwrap().push(deadlines.len());
+        for deadline in deadlines {
+            Batcher::record(conn, deadline).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn run_until_none_due(db: &Postgres, handler: Batcher, config: WorkerConfig) {
+    let pool = db.pool().await;
+    let worker = DeadlineWorker::new(db.pool().await, handler, config);
+    let stop = Arc::new(Notify::new());
+    let stopping = stop.clone();
+    let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
+    eventually("no deadline is due", || async {
+        let due: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outlast_deadline WHERE due_at <= now() AND failed_at IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        (due == 0).then_some(())
+    })
+    .await;
+    stop.notify_one();
+    within("the worker stops", running).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_running_worker_hands_deadlines_to_handle_many_in_batches_of_at_most_its_batch() {
+    let db = database().await;
+    let pool = db.pool().await;
+    for _ in 0..10 {
+        schedule(&pool, "reminder", &0, Duration::ZERO)
+            .await
+            .unwrap();
+    }
+    make_due(&pool).await;
+    let batcher = Batcher::default();
+    run_until_none_due(
+        &db,
+        batcher.clone(),
+        WorkerConfig {
+            concurrency: 2,
+            batch: 4,
+            ..config(Duration::from_secs(30))
+        },
+    )
+    .await;
+
+    let batches = batcher.batches.lock().unwrap().clone();
+    assert_eq!(batches.iter().sum::<usize>(), 10, "{batches:?}");
+    assert!(batches.iter().all(|&n| (2..=4).contains(&n)), "{batches:?}");
+    assert_eq!(batcher.alone.load(Ordering::SeqCst), 0);
+    let ran = effects_by_deadline(&pool).await;
+    let mut ids: Vec<uuid::Uuid> = ran.iter().map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!((ran.len(), ids.len()), (10, 10), "each ran once: {ran:?}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM outlast_deadline")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn a_failed_batch_is_rolled_back_and_each_of_its_deadlines_runs_alone() {
+    let db = database().await;
+    let pool = db.pool().await;
+    for _ in 0..3 {
+        schedule(&pool, "reminder", &0, Duration::ZERO)
+            .await
+            .unwrap();
+    }
+    let poisoned = schedule(&pool, "reminder", &1, Duration::ZERO)
+        .await
+        .unwrap();
+    make_due(&pool).await;
+    let batcher = Batcher::default();
+    run_until_none_due(
+        &db,
+        batcher.clone(),
+        WorkerConfig {
+            batch: 8,
+            ..config(Duration::from_secs(30))
+        },
+    )
+    .await;
+
+    assert_eq!(batcher.batches.lock().unwrap().clone(), vec![4]);
+    assert_eq!(batcher.alone.load(Ordering::SeqCst), 4);
+    let ran = effects_by_deadline(&pool).await;
+    assert_eq!(ran.len(), 3, "only the three that succeeded alone: {ran:?}");
+    assert!(
+        ran.iter()
+            .all(|(id, attempt)| *id != poisoned.0 && *attempt == 1)
+    );
+    let (attempts, error): (i32, Option<String>) =
+        sqlx::query_as("SELECT attempts, last_error FROM outlast_deadline WHERE id = $1")
+            .bind(poisoned.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(attempts, 1);
+    assert_eq!(error.as_deref(), Some("the poisoned deadline failed"));
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM outlast_deadline")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 1);
 }

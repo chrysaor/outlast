@@ -12,6 +12,14 @@ on:
         type: choice
         options: [all, trickle, burst, idle, spread, wave]
         default: all
+      statements:
+        description: Print the time of each SQL statement in the deadline runs, from pg_stat_statements
+        type: boolean
+        default: false
+      analyze:
+        description: Analyze the tables of each deadline run once the producers finish
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -56,9 +64,13 @@ jobs:
         env:
           ROUNDS: ${{ inputs.rounds }}
           LOAD_INPUT: ${{ inputs.load }}
+          STATEMENTS_INPUT: ${{ inputs.statements }}
+          ANALYZE_INPUT: ${{ inputs.analyze }}
         run: |
           set -o pipefail
           if [ "$LOAD_INPUT" != all ]; then export LOAD="$LOAD_INPUT"; fi
+          if [ "$STATEMENTS_INPUT" = true ]; then export STATEMENTS=1; fi
+          if [ "$ANALYZE_INPUT" = true ]; then export ANALYZE=1; fi
           nproc
           cargo run --release -p outlast-bench --bin compare | tee compare.txt
           cargo run --release -p outlast-bench --bin deadlines | tee -a compare.txt

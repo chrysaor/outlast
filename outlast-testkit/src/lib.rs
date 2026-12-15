@@ -21,11 +21,24 @@ pub struct Postgres {
 impl Postgres {
     /// Starts a server and applies `migrations` in order.
     pub async fn start(migrations: &[&'static str]) -> Postgres {
+        Postgres::start_with(migrations, &[]).await
+    }
+
+    /// Starts a server with each `(name, value)` of `settings` given as
+    /// `-c name=value` on its command line, and applies `migrations` in
+    /// order.
+    pub async fn start_with(migrations: &[&'static str], settings: &[(&str, &str)]) -> Postgres {
+        let mut command = vec!["postgres".to_owned()];
+        for (name, value) in settings {
+            command.push("-c".to_owned());
+            command.push(format!("{name}={value}"));
+        }
         let container = GenericImage::new("postgres", "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71")
             .with_wait_for(WaitFor::message_on_stderr(READY))
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
+            .with_cmd(command)
             .start()
             .await
             .expect("postgres container starts");

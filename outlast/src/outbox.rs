@@ -721,26 +721,14 @@ impl<T: Transport> Dispatcher<T> {
         at_most: usize,
     ) -> Result<Vec<Claim>, sqlx::Error> {
         let lease_token = Uuid::new_v4();
-        let rows: Vec<(i64, Uuid, String, String, Value, i32)> = sqlx::query_as(
-            "WITH head AS MATERIALIZED ( \
-                 SELECT h.id FROM outlast_outbox h \
-                 WHERE h.kind = ANY($3) AND h.available_at <= now() \
-                   AND (h.lease_until IS NULL OR h.lease_until <= now()) \
-                   AND NOT EXISTS ( \
-                       SELECT 1 FROM outlast_outbox e WHERE e.key = h.key AND e.id < h.id) \
-                 ORDER BY h.id LIMIT $4 FOR UPDATE SKIP LOCKED) \
-             UPDATE outlast_outbox o \
-             SET lease_token = $1, lease_until = now() + make_interval(secs => $2), \
-                 attempts = o.attempts + 1 \
-             FROM head WHERE o.id = head.id \
-             RETURNING o.id, o.message_id, o.key, o.kind, o.payload, o.attempts",
-        )
-        .bind(lease_token)
-        .bind(self.config.lease.as_secs_f64())
-        .bind(&self.kinds)
-        .bind(i64::try_from(at_most).unwrap_or(i64::MAX))
-        .fetch_all(executor)
-        .await?;
+        let rows: Vec<(i64, Uuid, String, String, Value, i32)> =
+            sqlx::query_as(include_str!("sql/outbox_claim.sql"))
+                .bind(lease_token)
+                .bind(self.config.lease.as_secs_f64())
+                .bind(&self.kinds)
+                .bind(i64::try_from(at_most).unwrap_or(i64::MAX))
+                .fetch_all(executor)
+                .await?;
         Ok(rows
             .into_iter()
             .map(|(row, id, key, kind, payload, attempts)| Claim {

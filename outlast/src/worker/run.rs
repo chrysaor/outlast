@@ -87,7 +87,8 @@ impl std::error::Error for Panicked {}
 /// `poll_interval` before it calls `step` again. A step that has started
 /// always finishes before the loop returns.
 #[cfg(any(feature = "deadline", feature = "projection"))]
-pub async fn run_until<T, E, F, Fut>(
+#[cfg_attr(not(feature = "projection"), allow(dead_code))]
+pub(crate) async fn run_until<T, E, F, Fut>(
     poll_interval: Duration,
     shutdown: impl Future<Output = ()>,
     panics: &Panics,
@@ -97,21 +98,44 @@ pub async fn run_until<T, E, F, Fut>(
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Option<T>, E>>,
 {
+    run_paced(poll_interval, shutdown, panics, || {
+        let stepped = step();
+        async move {
+            stepped
+                .await
+                .map(|outcome| outcome.map_or(Duration::MAX, |_| Duration::ZERO))
+        }
+    })
+    .await;
+}
+
+/// Calls `step` until `shutdown` completes, and waits after each step as
+/// long as the step returns, but never longer than `poll_interval`. After an
+/// error, which is logged through `tracing`, or a panic, which is counted in
+/// `panics`, it waits `poll_interval`. A step that has started always
+/// finishes before the loop returns.
+#[cfg(any(feature = "deadline", feature = "projection"))]
+pub(crate) async fn run_paced<E, F, Fut>(
+    poll_interval: Duration,
+    shutdown: impl Future<Output = ()>,
+    panics: &Panics,
+    mut step: F,
+) where
+    E: Display,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Duration, E>>,
+{
     tokio::pin!(shutdown);
     loop {
-        let worked = match panics.caught(async { step().await }).await {
-            Ok(Ok(outcome)) => outcome.is_some(),
+        let wait = match panics.caught(async { step().await }).await {
+            Ok(Ok(wait)) => wait,
             Ok(Err(error)) => {
                 tracing::warn!(%error, "outlast worker step failed");
-                false
+                poll_interval
             }
-            Err(_) => false,
+            Err(_) => poll_interval,
         };
-        let pause = if worked {
-            Duration::ZERO
-        } else {
-            poll_interval
-        };
+        let pause = wait.min(poll_interval);
         tokio::select! {
             biased;
             () = &mut shutdown => return,
@@ -124,6 +148,48 @@ pub async fn run_until<T, E, F, Fut>(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[cfg(feature = "deadline")]
+    #[tokio::test(start_paused = true)]
+    async fn the_paced_loop_waits_what_the_step_asks_but_no_longer_than_the_poll_interval() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let seen = calls.clone();
+        let mut stop = Some(stop);
+        let began = tokio::time::Instant::now();
+
+        run_paced(
+            Duration::from_secs(10),
+            async {
+                let _ = stopped.await;
+            },
+            &Panics::default(),
+            move || {
+                let mut seen = seen.lock().unwrap();
+                seen.push(began.elapsed());
+                let asked = match seen.len() {
+                    1 => Duration::from_millis(300),
+                    2 => Duration::MAX,
+                    _ => {
+                        let _ = stop.take().map(|s| s.send(()));
+                        Duration::ZERO
+                    }
+                };
+                async move { Ok::<_, String>(asked) }
+            },
+        )
+        .await;
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            *calls,
+            [
+                Duration::ZERO,
+                Duration::from_millis(300),
+                Duration::from_millis(10_300)
+            ]
+        );
+    }
 
     #[cfg(any(feature = "deadline", feature = "projection"))]
     #[tokio::test(start_paused = true)]

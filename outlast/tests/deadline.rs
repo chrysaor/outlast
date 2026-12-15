@@ -1062,9 +1062,23 @@ async fn a_running_worker_wakes_at_the_due_time_it_saw_and_not_at_its_next_poll(
 struct Batcher {
     batches: Arc<Mutex<Vec<usize>>>,
     alone: Arc<AtomicUsize>,
+    running_alone: Arc<AtomicUsize>,
+    most_alone_at_once: Arc<AtomicUsize>,
+    batch_panics: Arc<AtomicUsize>,
+    hold: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
 impl Batcher {
+    fn held(mut self, entered: &Arc<Notify>, release: &Arc<Notify>) -> Batcher {
+        self.hold = Some((entered.clone(), release.clone()));
+        self
+    }
+
+    fn panicking_in_batch(self, times: usize) -> Batcher {
+        self.batch_panics.store(times, Ordering::SeqCst);
+        self
+    }
+
     async fn record(conn: &mut PgConnection, deadline: &Deadline) -> Result<(), BoxError> {
         sqlx::query("INSERT INTO effect (deadline_id, worker, attempt) VALUES ($1, 'b', $2)")
             .bind(deadline.id.0)
@@ -1073,6 +1087,9 @@ impl Batcher {
             .await?;
         if deadline.payload == 1 {
             return Err("the poisoned deadline failed".into());
+        }
+        if deadline.payload == 2 {
+            return Err(Box::new(Leave));
         }
         Ok(())
     }
@@ -1085,7 +1102,14 @@ impl DeadlineHandler for Batcher {
 
     async fn handle(&self, conn: &mut PgConnection, deadline: &Deadline) -> Result<(), BoxError> {
         self.alone.fetch_add(1, Ordering::SeqCst);
-        Batcher::record(conn, deadline).await
+        let running = self.running_alone.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_alone_at_once.fetch_max(running, Ordering::SeqCst);
+        let recorded = Batcher::record(conn, deadline).await;
+        sqlx::query("SELECT pg_sleep(0.02)")
+            .execute(&mut *conn)
+            .await?;
+        self.running_alone.fetch_sub(1, Ordering::SeqCst);
+        recorded
     }
 
     async fn handle_many(
@@ -1094,6 +1118,17 @@ impl DeadlineHandler for Batcher {
         deadlines: &[Deadline],
     ) -> Result<(), BoxError> {
         self.batches.lock().unwrap().push(deadlines.len());
+        if let Some((entered, release)) = &self.hold {
+            entered.notify_one();
+            release.notified().await;
+        }
+        let panics = self
+            .batch_panics
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        assert!(!panics, "handle_many panicked");
         for deadline in deadlines {
             Batcher::record(conn, deadline).await?;
         }
@@ -1101,9 +1136,10 @@ impl DeadlineHandler for Batcher {
     }
 }
 
-async fn run_until_none_due(db: &Postgres, handler: Batcher, config: WorkerConfig) {
+async fn run_until_none_due(db: &Postgres, handler: Batcher, config: WorkerConfig) -> u64 {
     let pool = db.pool().await;
     let worker = DeadlineWorker::new(db.pool().await, handler, config);
+    let panics = worker.panics();
     let stop = Arc::new(Notify::new());
     let stopping = stop.clone();
     let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
@@ -1119,6 +1155,7 @@ async fn run_until_none_due(db: &Postgres, handler: Batcher, config: WorkerConfi
     .await;
     stop.notify_one();
     within("the worker stops", running).await.unwrap();
+    panics.count()
 }
 
 #[tokio::test]
@@ -1204,4 +1241,224 @@ async fn a_failed_batch_is_rolled_back_and_each_of_its_deadlines_runs_alone() {
         .await
         .unwrap();
     assert_eq!(left, 1);
+}
+
+async fn none_left(pool: &PgPool) {
+    eventually("every deadline is gone", || async {
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM outlast_deadline")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        (left == 0).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_cancelled_while_its_batch_ran_does_not_run_again_and_the_rest_run_alone() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        ids.push(
+            schedule(&pool, "reminder", &0, Duration::ZERO)
+                .await
+                .unwrap(),
+        );
+    }
+    make_due(&pool).await;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let batcher = Batcher::default().held(&entered, &release);
+    let worker = DeadlineWorker::new(
+        db.pool().await,
+        batcher.clone(),
+        WorkerConfig {
+            batch: 8,
+            ..config(Duration::from_secs(30))
+        },
+    );
+    let stop = Arc::new(Notify::new());
+    let stopping = stop.clone();
+    let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
+
+    within("the batch runs", entered.notified()).await;
+    assert!(cancel(&pool, ids[1]).await.unwrap());
+    release.notify_one();
+    none_left(&pool).await;
+    stop.notify_one();
+    within("the worker stops", running).await.unwrap();
+
+    assert_eq!(batcher.batches.lock().unwrap().clone(), vec![3]);
+    assert_eq!(batcher.alone.load(Ordering::SeqCst), 2);
+    let mut ran: Vec<uuid::Uuid> = effects_by_deadline(&pool)
+        .await
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    ran.sort_unstable();
+    let mut expected = vec![ids[0].0, ids[2].0];
+    expected.sort_unstable();
+    assert_eq!(ran, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_does_not_wait_for_a_deadline_a_caller_holds_so_the_caller_meets_no_deadlock() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        ids.push(
+            schedule(&pool, "reminder", &0, Duration::ZERO)
+                .await
+                .unwrap(),
+        );
+    }
+    make_due(&pool).await;
+    let lowest = ids.iter().map(|id| id.0).min().unwrap();
+    let held = *ids[1..].iter().find(|id| id.0 != lowest).unwrap();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let batcher = Batcher::default().held(&entered, &release);
+    let worker = DeadlineWorker::new(
+        db.pool().await,
+        batcher.clone(),
+        WorkerConfig {
+            batch: 8,
+            ..config(Duration::from_secs(30))
+        },
+    );
+    let stop = Arc::new(Notify::new());
+    let stopping = stop.clone();
+    let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
+
+    within("the batch runs", entered.notified()).await;
+    let mut caller = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL deadlock_timeout = '10ms'")
+        .execute(&mut *caller)
+        .await
+        .unwrap();
+    assert!(cancel(&mut *caller, held).await.unwrap());
+    release.notify_one();
+    someone_waits_for_a_lock(&pool).await;
+    for id in ids.iter().filter(|id| **id != held) {
+        let cancelled = cancel(&mut *caller, *id).await;
+        assert!(cancelled.is_ok(), "the caller met {cancelled:?}");
+    }
+    caller.commit().await.unwrap();
+    none_left(&pool).await;
+    stop.notify_one();
+    within("the worker stops", running).await.unwrap();
+
+    let ran = effects_by_deadline(&pool).await;
+    assert!(ran.iter().all(|(id, _)| *id != held.0), "{ran:?}");
+}
+
+async fn someone_waits_for_a_lock(pool: &PgPool) {
+    eventually("a transaction to wait for a lock", || async {
+        let waiting: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        waiting.then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_whose_handle_many_panicked_is_rolled_back_and_each_of_its_deadlines_runs_alone() {
+    let db = database().await;
+    let pool = db.pool().await;
+    for _ in 0..3 {
+        schedule(&pool, "reminder", &0, Duration::ZERO)
+            .await
+            .unwrap();
+    }
+    make_due(&pool).await;
+    let batcher = Batcher::default().panicking_in_batch(1);
+    let panics = run_until_none_due(
+        &db,
+        batcher.clone(),
+        WorkerConfig {
+            batch: 8,
+            ..config(Duration::from_secs(30))
+        },
+    )
+    .await;
+
+    assert_eq!(panics, 1);
+    assert_eq!(batcher.batches.lock().unwrap().clone(), vec![3]);
+    assert_eq!(batcher.alone.load(Ordering::SeqCst), 3);
+    let ran = effects_by_deadline(&pool).await;
+    assert_eq!(ran.len(), 3, "{ran:?}");
+    assert!(ran.iter().all(|(_, attempt)| *attempt == 1));
+    none_left(&pool).await;
+}
+
+#[tokio::test]
+async fn a_deadline_that_leaves_its_batch_is_left_alone_and_the_rest_complete() {
+    let db = database().await;
+    let pool = db.pool().await;
+    for _ in 0..2 {
+        schedule(&pool, "reminder", &0, Duration::ZERO)
+            .await
+            .unwrap();
+    }
+    let leaving = schedule(&pool, "reminder", &2, Duration::ZERO)
+        .await
+        .unwrap();
+    make_due(&pool).await;
+    let batcher = Batcher::default();
+    run_until_none_due(
+        &db,
+        batcher.clone(),
+        WorkerConfig {
+            batch: 8,
+            ..config(Duration::from_secs(30))
+        },
+    )
+    .await;
+
+    assert_eq!(batcher.batches.lock().unwrap().clone(), vec![3]);
+    assert_eq!(batcher.alone.load(Ordering::SeqCst), 3);
+    let ran = effects_by_deadline(&pool).await;
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    assert!(ran.iter().all(|(id, _)| *id != leaving.0));
+    let (left, attempts, error): (i64, i32, Option<String>) = sqlx::query_as(
+        "SELECT count(*) OVER (), attempts, last_error FROM outlast_deadline WHERE id = $1",
+    )
+    .bind(leaving.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((left, attempts, error), (1, 0, None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_deadlines_of_a_failed_batch_run_alone_one_after_another() {
+    let db = database().await;
+    let pool = db.pool().await;
+    for _ in 0..3 {
+        schedule(&pool, "reminder", &0, Duration::ZERO)
+            .await
+            .unwrap();
+    }
+    schedule(&pool, "reminder", &1, Duration::ZERO)
+        .await
+        .unwrap();
+    make_due(&pool).await;
+    let batcher = Batcher::default();
+    run_until_none_due(
+        &db,
+        batcher.clone(),
+        WorkerConfig {
+            batch: 8,
+            ..config(Duration::from_secs(30))
+        },
+    )
+    .await;
+
+    assert_eq!(batcher.alone.load(Ordering::SeqCst), 4);
+    assert_eq!(batcher.most_alone_at_once.load(Ordering::SeqCst), 1);
 }

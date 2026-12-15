@@ -69,6 +69,7 @@ enum System {
     OutlastBatch,
     OutlastBatchConcurrent,
     Pgmq,
+    PgmqConcurrent,
 }
 
 impl System {
@@ -81,6 +82,7 @@ impl System {
             System::OutlastBatch => "outlast-2b16",
             System::OutlastBatchConcurrent => "outlast-2c4b16",
             System::Pgmq => "pgmq",
+            System::PgmqConcurrent => "pgmq-c4",
         }
     }
 
@@ -206,7 +208,7 @@ async fn schedule(system: System, pool: &PgPool, key: &str, due: Option<i64>, af
     let payload = serde_json::json!({ "key": key, "due": due });
     let after = Duration::from_micros(u64::try_from(due - now).unwrap_or(0));
     match system {
-        System::Pgmq => {
+        System::Pgmq | System::PgmqConcurrent => {
             sqlx::query("SELECT pgmq.send('bench', $1, to_timestamp($2::float8 / 1e6))")
                 .bind(&payload)
                 .bind(due)
@@ -225,7 +227,7 @@ async fn schedule(system: System, pool: &PgPool, key: &str, due: Option<i64>, af
 
 async fn run(system: System, load: &Load) -> Outcome {
     let migrations: Vec<&'static str> = match system {
-        System::Pgmq => vec![WALLET, PGMQ, "SELECT pgmq.create('bench')"],
+        System::Pgmq | System::PgmqConcurrent => vec![WALLET, PGMQ, "SELECT pgmq.create('bench')"],
         _ => deadline::MIGRATIONS
             .iter()
             .copied()
@@ -247,6 +249,11 @@ async fn run(system: System, load: &Load) -> Outcome {
     for _ in 0..PROCESSES {
         match system {
             System::Pgmq => tasks.push(pgmq_worker(db.pool().await, record.clone(), stop.clone())),
+            System::PgmqConcurrent => {
+                for _ in 0..4 {
+                    tasks.push(pgmq_worker(db.pool().await, record.clone(), stop.clone()));
+                }
+            }
             _ => {
                 let workers = system.workers();
                 let pool = process_pool(
@@ -344,6 +351,7 @@ async fn main() {
         System::OutlastBatch,
         System::OutlastBatchConcurrent,
         System::Pgmq,
+        System::PgmqConcurrent,
     ];
     let loads = [
         Load {

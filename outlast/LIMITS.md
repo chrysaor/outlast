@@ -54,7 +54,7 @@ No module moves work it gave up on to another table.
 
 ## Leases and clocks
 
-- A lease is not extended. A send or a handler must finish within `DispatcherConfig::lease` or `WorkerConfig::lease`.
+- A lease is not extended. A send or a handler must finish within `DispatcherConfig::lease` or `WorkerConfig::lease`. With `WorkerConfig::batch` above 1, one lease covers the whole batch and, when it fails, each of its deadlines run alone after it.
 - A worker is not stopped when its lease ends. A process that was paused and wakes after its lease goes on with what it was doing: the send still reaches the receiver, and the handler still makes its calls to other services. Only its writes to the database are rejected, by the lease token.
 - Every time comes from the clock of the database. When that clock is set back, for example after a failover to a server whose clock is behind, a lease and a due time last longer by that amount. When it is set forward, a lease ends early and another worker takes the row while the first still works.
 - `now()` is the time the transaction began. A deadline that you schedule late in a long transaction is due earlier than `after` from that moment, and a record of the inbox is as old as the beginning of the transaction that wrote it.
@@ -62,7 +62,7 @@ No module moves work it gave up on to another table.
 ## The worker loop
 
 - `DeadlineWorker::run` runs as many deadlines at once as `WorkerConfig::concurrency` says, 1 when you change nothing, and takes the next ones only when all of them returned. `run_once` takes one row.
-- A batch of `WorkerConfig::batch` deadlines that fails runs again one deadline at a time, so one deadline that keeps failing costs its whole batch a second run on every attempt. `Dispatcher::run` sends as many messages at once as `DispatcherConfig::concurrency` says, 1 when you change nothing, all on the task that called it.
+- A batch of `WorkerConfig::batch` deadlines that fails runs again one deadline at a time, so one deadline that keeps failing costs its whole batch a second run on every attempt, and its neighbours make their calls outside the database twice. A deadline that another transaction holds locked when the batch ends, such as one a caller is cancelling, makes the batch run again one deadline at a time too. Two batches whose handlers lock the same rows of yours in different orders can deadlock; PostgreSQL ends one of them, which then runs again one deadline at a time. `Dispatcher::run` sends as many messages at once as `DispatcherConfig::concurrency` says, 1 when you change nothing, all on the task that called it.
 - `run` does not stop a step in the middle. A send or a handler that hangs keeps its worker from doing anything else and from seeing the shutdown.
 - `run` outlives a panic only in a process that unwinds. A process built with `panic = "abort"` ends at the first panic, and its rows wait for their leases and for another process.
 - `run` catches a panic of a transport or a handler and retries the row. It does not repair what the panic left behind: a lock that the transport or the handler holds in its own fields stays poisoned, and a value it changed halfway stays that way, for the next send or run.

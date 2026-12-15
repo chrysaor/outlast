@@ -1287,3 +1287,36 @@ async fn notifies_from_many_tasks_at_once_fold_into_few_and_one_asked_during_the
         .unwrap();
     assert_eq!(later.channel(), "outlast_outbox");
 }
+
+#[tokio::test]
+async fn a_claim_reaches_the_messages_it_takes_through_an_index_however_many_wait() {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query(
+        "INSERT INTO outlast_outbox (message_id, key, kind, payload) \
+         SELECT gen_random_uuid(), 'key-' || n, 'many', '{}' FROM generate_series(1, 20000) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE outlast_outbox")
+        .execute(&pool)
+        .await
+        .unwrap();
+    use sqlx::Row;
+    let plan = sqlx::raw_sql(concat!(
+        "EXPLAIN (GENERIC_PLAN) ",
+        include_str!("../src/sql/outbox_claim.sql")
+    ))
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| row.get::<String, _>(0))
+    .collect::<Vec<_>>()
+    .join("\n");
+    assert!(
+        !plan.contains("Seq Scan on outlast_outbox"),
+        "the claim reads the whole table under a generic plan:\n{plan}"
+    );
+}

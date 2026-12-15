@@ -1532,3 +1532,44 @@ async fn a_batch_whose_deadline_is_locked_for_a_moment_commits_without_running_a
     let ran = effects_by_deadline(&pool).await;
     assert_eq!(ran.len(), 3, "each ran once, in the batch: {ran:?}");
 }
+
+#[tokio::test]
+async fn a_claim_reaches_the_deadlines_it_takes_through_an_index_however_many_wait() {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query(
+        "INSERT INTO outlast_deadline (id, kind, payload, due_at) \
+         SELECT gen_random_uuid(), 'many', '{}', now() FROM generate_series(1, 20000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE outlast_deadline")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let plan = generic_plan(
+        &pool,
+        concat!(
+            "EXPLAIN (GENERIC_PLAN) ",
+            include_str!("../src/sql/deadline_claim.sql")
+        ),
+    )
+    .await;
+    assert!(
+        !plan.contains("Seq Scan on outlast_deadline"),
+        "the claim reads the whole table under a generic plan:\n{plan}"
+    );
+}
+
+async fn generic_plan(pool: &PgPool, explain: &'static str) -> String {
+    use sqlx::Row;
+    sqlx::raw_sql(explain)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<String, _>(0))
+        .collect::<Vec<_>>()
+        .join("\n")
+}

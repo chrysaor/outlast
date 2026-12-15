@@ -660,32 +660,14 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
 
     async fn claim(&self, at_most: usize) -> Result<(Vec<Claim>, Option<Duration>), sqlx::Error> {
         let lease_token = Uuid::new_v4();
-        let rows: Vec<ClaimRow> = sqlx::query_as(
-            "WITH due AS MATERIALIZED ( \
-                 SELECT id FROM outlast_deadline \
-                 WHERE failed_at IS NULL AND due_at <= now() AND kind = ANY($3) \
-                   AND (lease_until IS NULL OR lease_until <= now()) \
-                 ORDER BY due_at LIMIT $4 FOR UPDATE SKIP LOCKED) \
-             , taken AS ( \
-                 UPDATE outlast_deadline d \
-                 SET lease_token = $1, lease_until = now() + make_interval(secs => $2), \
-                     attempts = d.attempts + 1 \
-                 FROM due WHERE d.id = due.id \
-                 RETURNING d.id, d.kind, d.payload, d.attempts) \
-             SELECT id, kind, payload, attempts, NULL::float8 FROM taken \
-             UNION ALL \
-             SELECT NULL, NULL, NULL, NULL, EXTRACT(EPOCH FROM min(due_at) - now())::float8 \
-             FROM outlast_deadline \
-             WHERE failed_at IS NULL AND kind = ANY($3) \
-               AND due_at > now() AND due_at <= now() + make_interval(secs => $5)",
-        )
-        .bind(lease_token)
-        .bind(self.config.lease.as_secs_f64())
-        .bind(&self.kinds)
-        .bind(i64::try_from(at_most).unwrap_or(i64::MAX))
-        .bind(self.config.poll_interval.as_secs_f64().min(1e9))
-        .fetch_all(&self.pool)
-        .await?;
+        let rows: Vec<ClaimRow> = sqlx::query_as(include_str!("sql/deadline_claim.sql"))
+            .bind(lease_token)
+            .bind(self.config.lease.as_secs_f64())
+            .bind(&self.kinds)
+            .bind(i64::try_from(at_most).unwrap_or(i64::MAX))
+            .bind(self.config.poll_interval.as_secs_f64().min(1e9))
+            .fetch_all(&self.pool)
+            .await?;
         let mut claims = Vec::with_capacity(rows.len());
         let mut next = None;
         for row in rows {

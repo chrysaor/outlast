@@ -267,10 +267,13 @@ pub struct WorkerConfig {
     /// How long a worker owns a deadline it took. After that another worker
     /// may take it, and the first worker's result is rejected.
     pub lease: Duration,
-    /// How long [`DeadlineWorker::run`] waits when nothing is due. The
-    /// default, 100 ms, runs a deadline within about 100 ms of its due time
-    /// when a worker is free, and costs each idle worker about ten
-    /// transactions a second that write nothing.
+    /// The longest [`DeadlineWorker::run`] waits when nothing is due. When
+    /// it last looked it saw the due time of the next deadline, it wakes at
+    /// that time if it comes first, so such a deadline runs at its due time
+    /// when a worker is free. The wait bounds how late it finds a deadline
+    /// scheduled after it looked, or one whose lease ended. The default,
+    /// 100 ms, costs each idle worker about ten transactions a second that
+    /// write nothing.
     pub poll_interval: Duration,
     /// The number of attempts before a deadline is marked failed.
     pub max_attempts: u32,
@@ -350,6 +353,14 @@ pub struct DeadlineWorker<H> {
     panics: Panics,
 }
 
+type ClaimRow = (
+    Option<Uuid>,
+    Option<String>,
+    Option<Value>,
+    Option<i32>,
+    Option<f64>,
+);
+
 struct Claim {
     deadline: Deadline,
     lease_token: Uuid,
@@ -382,18 +393,17 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     }
 
     async fn step(&self, outliving_panics: bool) -> Result<Option<Outcome>, sqlx::Error> {
-        let Some(claim) = self.claim(1).await?.pop() else {
+        let Some(claim) = self.claim(1).await?.0.pop() else {
             return Ok(None);
         };
         self.finish(claim, outliving_panics).await.map(Some)
     }
 
-    async fn steps(&self) -> Result<Option<usize>, sqlx::Error> {
-        let claims = self.claim(self.config.concurrency.max(1)).await?;
+    async fn steps(&self) -> Result<Duration, sqlx::Error> {
+        let (claims, next) = self.claim(self.config.concurrency.max(1)).await?;
         if claims.is_empty() {
-            return Ok(None);
+            return Ok(next.unwrap_or(Duration::MAX));
         }
-        let taken = claims.len();
         let finished = futures_util::future::join_all(
             claims.into_iter().map(|claim| self.finish(claim, true)),
         )
@@ -403,7 +413,7 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
                 tracing::warn!(%error, "outlast deadline step failed");
             }
         }
-        Ok(Some(taken))
+        Ok(Duration::ZERO)
     }
 
     async fn finish(&self, claim: Claim, outliving_panics: bool) -> Result<Outcome, sqlx::Error> {
@@ -451,7 +461,7 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     /// counted too, and the deadlines it had taken and not finished wait for
     /// their lease to end. Either way the worker goes on.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
-        crate::worker::run_until(self.config.poll_interval, shutdown, &self.panics, || {
+        crate::worker::run_paced(self.config.poll_interval, shutdown, &self.panics, || {
             self.steps()
         })
         .await;
@@ -472,19 +482,25 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
         }
     }
 
-    async fn claim(&self, at_most: usize) -> Result<Vec<Claim>, sqlx::Error> {
+    async fn claim(&self, at_most: usize) -> Result<(Vec<Claim>, Option<Duration>), sqlx::Error> {
         let lease_token = Uuid::new_v4();
-        let rows: Vec<(Uuid, String, Value, i32)> = sqlx::query_as(
+        let rows: Vec<ClaimRow> = sqlx::query_as(
             "WITH due AS MATERIALIZED ( \
                  SELECT id FROM outlast_deadline \
                  WHERE failed_at IS NULL AND due_at <= now() AND kind = ANY($3) \
                    AND (lease_until IS NULL OR lease_until <= now()) \
                  ORDER BY due_at LIMIT $4 FOR UPDATE SKIP LOCKED) \
-             UPDATE outlast_deadline d \
-             SET lease_token = $1, lease_until = now() + make_interval(secs => $2), \
-                 attempts = d.attempts + 1 \
-             FROM due WHERE d.id = due.id \
-             RETURNING d.id, d.kind, d.payload, d.attempts",
+             , taken AS ( \
+                 UPDATE outlast_deadline d \
+                 SET lease_token = $1, lease_until = now() + make_interval(secs => $2), \
+                     attempts = d.attempts + 1 \
+                 FROM due WHERE d.id = due.id \
+                 RETURNING d.id, d.kind, d.payload, d.attempts) \
+             SELECT id, kind, payload, attempts, NULL::float8 FROM taken \
+             UNION ALL \
+             SELECT NULL, NULL, NULL, NULL, EXTRACT(EPOCH FROM min(due_at) - now())::float8 \
+             FROM outlast_deadline \
+             WHERE failed_at IS NULL AND due_at > now() AND kind = ANY($3)",
         )
         .bind(lease_token)
         .bind(self.config.lease.as_secs_f64())
@@ -492,18 +508,25 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
         .bind(i64::try_from(at_most).unwrap_or(i64::MAX))
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, kind, payload, attempts)| Claim {
-                deadline: Deadline {
-                    id: DeadlineId(id),
-                    kind,
-                    payload,
-                    attempt: attempts.unsigned_abs(),
-                },
-                lease_token,
-            })
-            .collect())
+        let mut claims = Vec::with_capacity(rows.len());
+        let mut next = None;
+        for row in rows {
+            match row {
+                (Some(id), Some(kind), Some(payload), Some(attempts), _) => claims.push(Claim {
+                    deadline: Deadline {
+                        id: DeadlineId(id),
+                        kind,
+                        payload,
+                        attempt: attempts.unsigned_abs(),
+                    },
+                    lease_token,
+                }),
+                (.., in_seconds) => {
+                    next = in_seconds.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+                }
+            }
+        }
+        Ok((claims, next))
     }
 
     async fn retry_or_fail(&self, claim: &Claim, error: &str) -> Result<Outcome, sqlx::Error> {

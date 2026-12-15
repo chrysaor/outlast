@@ -1023,3 +1023,36 @@ async fn a_running_worker_runs_as_many_deadlines_at_once_as_its_concurrency_and_
     ids.dedup();
     assert_eq!(ids.len(), 8, "each deadline ran once: {ran:?}");
 }
+
+#[tokio::test]
+async fn a_running_worker_wakes_at_the_due_time_it_saw_and_not_at_its_next_poll() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let probe = Probe::new("w");
+    let worker = DeadlineWorker::new(
+        db.pool().await,
+        probe.clone(),
+        WorkerConfig {
+            poll_interval: Duration::from_secs(3600),
+            ..config(Duration::from_secs(30))
+        },
+    );
+    schedule(&pool, "reminder", &0, Duration::from_secs(2))
+        .await
+        .unwrap();
+    let stop = Arc::new(Notify::new());
+    let stopping = stop.clone();
+    let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
+
+    eventually("the deadline ran at its due time", || async {
+        (probe.calls.load(Ordering::SeqCst) == 1).then_some(())
+    })
+    .await;
+    stop.notify_one();
+    within("the worker stops", running).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM outlast_deadline")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}

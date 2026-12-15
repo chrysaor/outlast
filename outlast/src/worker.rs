@@ -10,8 +10,11 @@ mod run;
 #[cfg(any(feature = "outbox", feature = "deadline", feature = "projection"))]
 pub use self::run::{Panicked, Panics};
 
-#[cfg(any(feature = "deadline", feature = "projection"))]
-pub use self::run::run_until;
+#[cfg(feature = "deadline")]
+pub(crate) use self::run::run_paced;
+
+#[cfg(feature = "projection")]
+pub(crate) use self::run::run_until;
 
 /// The error a handler or a transport returns when it fails.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;

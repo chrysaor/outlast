@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
 ### Added
 
 - `outbox::wake_on_notify` and `outbox::Notifier` wake dispatchers in other processes with `LISTEN/NOTIFY` after a publish commits, so a message no longer waits for `poll_interval`. Opt-in: polling stays the default and goes on beside it. On the Bench runner the p99 from publish to send fell from about 500 ms to about 4 ms on a trickle and from about 300 ms to about 11 ms on a burst, for about 8% of publish throughput on the burst. `outbox::CHANNEL` names the channel.
@@ -91,7 +93,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/chrysaor/outlast/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/chrysaor/outlast/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/chrysaor/outlast/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/chrysaor/outlast/compare/v0.2.1...v0.3.0

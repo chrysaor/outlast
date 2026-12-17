@@ -34,7 +34,7 @@ uuid = { workspace = true, optional = true }
 [dev-dependencies]
 outlast-testkit = { path = "../outlast-testkit" }
 serde = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time", "test-util"] }
 tracing = { workspace = true }
 
 [[test]]
@@ -68,6 +68,10 @@ required-features = ["saga", "failpoints"]
 [[test]]
 name = "events"
 required-features = ["events"]
+
+[[example]]
+name = "first_message"
+required-features = ["outbox"]
 
 [[example]]
 name = "trip"

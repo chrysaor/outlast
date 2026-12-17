@@ -63,3 +63,16 @@ River ran in an earlier version of this harness (pull request #25 and the one th
 `SYSTEMS` takes a comma separated list of the names above and runs only those. With `STATEMENTS` set, each run of `deadlines`, and of `compare` from its start, starts its server with `pg_stat_statements`, tracking nested statements too, and prints the statements that took the most time on the server after it, with their calls, time, rows and buffers: for the wave it counts from the moment the producers finish, so it shows what draining the wave costs. The time is the server's alone, planning included; the round trips and the commits wait on the disk are not in it. With `ANALYZE` set, each run analyzes every table once the producers finish, as autovacuum would on a server that runs for longer than a run does. Without it the planner of outlast's claim has no statistics of the deadlines it filters by kind, guesses that few of them match, and sorts every due deadline at each claim in place of reading the first ones of the index; pgmq keeps one table for each queue and filters nothing out, so it does not meet this.
 
 The [Bench workflow](../.github/workflows/bench.yml) runs it on a GitHub runner by hand, so that numbers come from a machine with nothing else on it. Compare numbers only within one run.
+
+## Adoption
+
+The time from `cargo add` to a first message, measured by hand on 2026-12-17 with outlast 0.6.0 and the pgmq crate 0.33.7, each in a new crate against `postgres:18.7-alpine3.24`. The task: change a row of business data and publish a message in one transaction, then receive the message and print it. Each first build took 13 to 15 s.
+
+| | outlast | pgmq |
+| --- | --- | --- |
+| Dependencies to add | `outlast`, `sqlx`, `tokio` | `pgmq` with `install-sql-embedded`, `sqlx`, `tokio`, `serde_json` |
+| With the latest `sqlx`, 0.9 | Builds | Nine errors: the crate needs `sqlx` 0.8, which its README does not say |
+| Code to write | None: the Example of the README runs as it is | 42 lines: a call that installs the SQL of pgmq, `send_with_cxn` in the transaction, and a loop that reads, sleeps when the queue is empty and deletes |
+| What the receiving side does | `Dispatcher` retries with backoff, holds a lease, keeps the order of each key and sends several keys at once | What the loop above does: no order of a key, no backoff |
+
+The two take about the same time to a first message. outlast gives more for it, and builds with the `sqlx` of today.

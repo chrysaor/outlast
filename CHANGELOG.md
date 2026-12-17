@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The Example of the README is a whole program that creates the tables on a new database, publishes a message in the transaction of a business write and prints it from a dispatcher. It is `examples/first_message.rs`, and a test keeps it and the README the same. Its Ctrl-C needs the `signal` feature of `tokio`, which the Install section now lists. The README of the crate gains the row of the `relay` module, which only the README of the repository had.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added

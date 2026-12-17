@@ -29,7 +29,7 @@ Every part relies on one PostgreSQL database and on the transaction you pass. A 
 [dependencies]
 outlast = "0.6"
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 ```
 
 Every part is on by default. To take only some of them:
@@ -40,11 +40,9 @@ outlast = { version = "0.6", default-features = false, features = ["outbox", "in
 
 ## Example
 
-Publish a message in the transaction that changes your data, and run a dispatcher that hands each message to your `Transport`, such as a Kafka producer.
+Publish a message in the transaction that changes your data, and run a dispatcher that hands each message to your `Transport`, such as a Kafka producer. This program is whole: it creates the tables on a new database, charges a wallet and prints the message it publishes.
 
 ```rust
-use std::future::Future;
-
 use outlast::outbox::{self, BoxError, Dispatcher, DispatcherConfig, Message, Transport};
 use sqlx::PgPool;
 
@@ -56,7 +54,10 @@ impl Transport for Stdout {
     }
 
     async fn send(&self, message: &Message) -> Result<(), BoxError> {
-        println!("{} {} {} {}", message.id, message.key, message.kind, message.payload);
+        println!(
+            "{} {} {} {}",
+            message.id, message.key, message.kind, message.payload
+        );
         Ok(())
     }
 }
@@ -72,10 +73,40 @@ async fn charge(pool: &PgPool, wallet: &str, amount: i64) -> Result<(), sqlx::Er
     tx.commit().await
 }
 
-async fn run_dispatcher(pool: PgPool, shutdown: impl Future<Output = ()>) {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
+    for sql in outlast::migrations() {
+        sqlx::raw_sql(sql).execute(&pool).await?;
+    }
+    sqlx::raw_sql(
+        "CREATE TABLE wallet (id text PRIMARY KEY, balance bigint NOT NULL);
+         INSERT INTO wallet VALUES ('w1', 0)",
+    )
+    .execute(&pool)
+    .await?;
+
+    charge(&pool, "w1", 300).await?;
+
     let dispatcher = Dispatcher::new(pool, Stdout, DispatcherConfig::default());
-    dispatcher.run(shutdown).await;
+    dispatcher
+        .run(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await;
+    Ok(())
 }
+```
+
+Run it against a new database, and stop it with Ctrl-C:
+
+```
+docker run -d -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:18
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres cargo run
+```
+
+```
+272092f1-99a5-4c1f-b233-e5dfe1fb8ab9 w1 wallet-charged 300
 ```
 
 The message is sent at least once, so the receiver must drop a repeat by `Message::id`, for example with the `inbox` module.
@@ -107,6 +138,7 @@ The table names are fixed: `outlast_outbox`, `outlast_inbox`, `outlast_deadline`
 | `saga` | `outlast::saga` | Runs state machines whose steps each commit in one transaction with their effects, commands, deadline and inbox record. Turns on `outbox`, `inbox` and `deadline` |
 | `events` | `outlast::events` | Appends events to streams in your transaction, at the version you expect, and reads every event in one order that never skips one |
 | `projection` | `outlast::projection` | Follows every event for a named read model: the position commits with the rows, one runner at a time holds it by a lease, and `status` tells how far it is behind. Turns on `events` |
+| `projection` | `outlast::relay` | Follows every event for a named relay and delivers each read to something outside the database, at least once, without a connection of the pool while it delivers |
 | `failpoints` | | Stops a dispatcher or a saga step at a named place, for fault tests. Off by default. Brings the `fail-parallel` crate |
 
 The default features are `outbox`, `inbox`, `deadline`, `saga`, `events` and `projection`.

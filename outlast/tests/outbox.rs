@@ -1128,6 +1128,101 @@ async fn a_dispatcher_that_is_shut_down_finishes_the_sends_it_started_and_delete
     assert_eq!(leased, 0);
 }
 
+#[derive(Clone, Default)]
+struct FirstHeld {
+    calls: Arc<AtomicUsize>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+    sent: Arc<Mutex<Vec<String>>>,
+}
+
+impl FirstHeld {
+    fn sent(&self) -> Vec<String> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+impl Transport for FirstHeld {
+    fn kinds(&self) -> Vec<String> {
+        vec!["note".to_owned()]
+    }
+
+    async fn send(&self, message: &Message) -> Result<(), BoxError> {
+        let payload: String = message.payload()?;
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        self.sent.lock().unwrap().push(payload);
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_dispatcher_takes_over_its_own_send_that_outlives_its_lease() {
+    let db = database().await;
+    let pool = db.pool().await;
+    publish(&pool, "wallet-1", "note", "1").await.unwrap();
+    publish(&pool, "wallet-1", "note", "2").await.unwrap();
+    make_available(&pool).await;
+    let wire = FirstHeld::default();
+    let running = Running::start(Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        sending_at_once(2, Duration::from_millis(20)),
+    ));
+    within("the first send to start", wire.entered.notified()).await;
+
+    end_leases(&pool).await;
+    eventually("the dispatcher to send 1 again, then 2", || async {
+        (wire.sent() == ["1", "2"]).then_some(())
+    })
+    .await;
+    wire.release.notify_one();
+    eventually("the first send to finish", || async {
+        (wire.sent().len() == 3).then_some(())
+    })
+    .await;
+    running.shut_down().await;
+
+    assert_eq!(wire.sent(), vec!["1", "2", "1"]);
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dispatcher_shut_down_when_its_last_result_cannot_be_stored_leaves_the_message_to_its_lease()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    make_available(&pool).await;
+    let dispatching = db.pool().await;
+    let wire = FirstHeld::default();
+    let running = Running::start(Dispatcher::new(
+        dispatching.clone(),
+        wire.clone(),
+        sending_at_once(1, Duration::from_millis(20)),
+    ));
+    within("the send to start", wire.entered.notified()).await;
+
+    running.stop.send(()).unwrap();
+    dispatching.close().await;
+    wire.release.notify_one();
+    within("the dispatcher to return", running.ran)
+        .await
+        .unwrap();
+
+    let leased: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outlast_outbox WHERE lease_token IS NOT NULL AND lease_until > now()",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(wire.sent(), vec!["charged"]);
+    assert_eq!(left_in_outbox(&pool).await, 1);
+    assert_eq!(leased, 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn running_dispatchers_that_share_an_outbox_send_each_message_once_and_in_order_per_key() {
     let db = database().await;

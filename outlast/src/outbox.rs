@@ -250,7 +250,7 @@ pub struct DispatcherConfig {
     /// The delay before each retry. A message is retried until it is sent.
     pub backoff: Backoff,
     /// How many messages [`Dispatcher::run`] sends at the same time, each of
-    /// another key. 0 counts as 1.
+    /// another key while each send finishes within its lease. 0 counts as 1.
     pub concurrency: usize,
 }
 
@@ -397,7 +397,10 @@ pub enum Outcome {
 /// Takes the oldest message of a key, one at a time, and sends it.
 ///
 /// Any number of dispatchers, in any number of processes, can share one
-/// table. At most one message per key is in flight.
+/// table. At most one message per key is in flight while each send finishes
+/// within its lease. A send that outlives its lease can be taken over by any
+/// dispatcher, this one included, which can then send the later messages of
+/// its key before the late send ends.
 pub struct Dispatcher<T> {
     pool: PgPool,
     transport: T,
@@ -532,7 +535,8 @@ impl<T: Transport> Dispatcher<T> {
     }
 
     /// Sends messages until `shutdown` completes, as many at the same time
-    /// as [`DispatcherConfig::concurrency`] says and never two of one key.
+    /// as [`DispatcherConfig::concurrency`] says and never two of one key
+    /// while each send finishes within its lease.
     ///
     /// The messages that were sent are deleted, the ones that failed get
     /// their retry and the next ones are taken in one transaction, so a
@@ -544,8 +548,9 @@ impl<T: Transport> Dispatcher<T> {
     /// message is retried as if the send had returned an error. A panic
     /// anywhere else is counted too, and the messages it had taken wait for
     /// their lease to end. Either way the dispatcher goes on. A send that
-    /// has started always finishes, and its result is stored, before `run`
-    /// returns.
+    /// has started always finishes before `run` returns, and `run` writes
+    /// its result once. When that write fails, `run` returns all the same,
+    /// and the message is sent again after its lease.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
         let concurrency = self.config.concurrency.max(1);
         let mut shutdown = pin!(shutdown);

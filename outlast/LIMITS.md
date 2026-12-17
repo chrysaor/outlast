@@ -38,7 +38,7 @@ No module moves work it gave up on to another table.
 ## Order
 
 - The outbox keeps the order within a key and no order between keys.
-- The order within a key holds only while each send finishes within its lease. A dispatcher whose send outlives its lease can deliver its message after the dispatcher that took the message over has sent later messages of the key: the receiver sees 1, 2, 1. `tests/outbox.rs`: `a_dispatcher_whose_send_outlives_its_lease_sends_its_message_after_later_ones_of_its_key`.
+- The order within a key holds only while each send finishes within its lease. A dispatcher whose send outlives its lease can deliver its message after the dispatcher that took the message over has sent later messages of the key: the receiver sees 1, 2, 1. One dispatcher with a `concurrency` above 1 can do it alone: it takes the message again into a free slot. `tests/outbox.rs`: `a_dispatcher_whose_send_outlives_its_lease_sends_its_message_after_later_ones_of_its_key`, `a_running_dispatcher_takes_over_its_own_send_that_outlives_its_lease`.
 - A deadline worker takes the deadline that has been due the longest, but several workers finish in any order, and a deadline that is tried again runs after younger ones. Do not rely on an order between deadlines.
 - The inbox orders nothing.
 - `read_all` of the events module follows the order in which the transactions began, not the order of their commits and not the order of `recorded_at`. It does not tell which of two streams changed first.

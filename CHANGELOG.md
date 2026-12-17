@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The Example of the README is a whole program that creates the tables on a new database, publishes a message in the transaction of a business write and prints it from a dispatcher. It is `examples/first_message.rs`, and a test keeps it and the README the same. Its Ctrl-C needs the `signal` feature of `tokio`, which the Install section now lists. The README of the crate gains the row of the `relay` module, which only the README of the repository had.
 - The README replaces "The throughput is not measured" with a Performance section: throughput and p99 of the outbox and of deadlines against pgmq on a GitHub runner, and `outlast-bench/README.md` links the runs behind each number.
+- `tests/outbox.rs` shows what LIMITS.md says of a send that outlives its lease: the receiver of one key sees 1, 2, 1. A second test shows that a dispatcher whose send failed after its lease was taken over changes nothing in the row of the dispatcher that took it. The order cell of the outbox in GUARANTEES.md names the condition of the lease and links it.
 
 ## [0.6.0] - 2026-12-16
 

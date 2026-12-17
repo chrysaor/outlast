@@ -288,6 +288,98 @@ async fn a_dispatcher_that_finishes_after_its_lease_was_taken_over_is_rejected()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dispatcher_whose_send_outlives_its_lease_sends_its_message_after_later_ones_of_its_key()
+{
+    let db = database().await;
+    let pool = db.pool().await;
+    let first = publish(&pool, "wallet-1", "note", "1").await.unwrap();
+    let second = publish(&pool, "wallet-1", "note", "2").await.unwrap();
+    make_available(&pool).await;
+    let release = Arc::new(Notify::new());
+    let slow = Wire::new("slow").held_until(&release);
+    let heir = slow.sharing("heir");
+    let entered = slow.entered.clone();
+    let lease = Duration::from_secs(60);
+    let dispatcher_a = Dispatcher::new(db.pool().await, slow, config(lease));
+    let dispatcher_b = Dispatcher::new(db.pool().await, heir.clone(), config(lease));
+    let running_a = tokio::spawn(async move { dispatcher_a.run_once().await });
+    within("the first dispatcher to start sending", entered.notified()).await;
+
+    end_leases(&pool).await;
+    let heir_outcomes = drain(&dispatcher_b).await;
+    release.notify_one();
+    let late = running_a.await.unwrap().unwrap();
+
+    assert_eq!(
+        heir_outcomes,
+        vec![Outcome::Delivered(first), Outcome::Delivered(second)]
+    );
+    assert_eq!(late, Some(Outcome::Fenced(first)));
+    assert_eq!(
+        *heir.sent.lock().unwrap(),
+        vec![
+            ("1".to_owned(), "heir"),
+            ("2".to_owned(), "heir"),
+            ("1".to_owned(), "slow")
+        ]
+    );
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+async fn row_of(pool: &PgPool, id: Uuid) -> (Option<Uuid>, Option<f64>, f64, Option<String>, i32) {
+    sqlx::query_as(
+        "SELECT lease_token, extract(epoch FROM lease_until)::float8, \
+         extract(epoch FROM available_at)::float8, last_error, attempts \
+         FROM outlast_outbox WHERE message_id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dispatcher_whose_send_failed_after_its_lease_was_taken_over_changes_nothing() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    make_available(&pool).await;
+    let (release_a, release_b) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let slow = Wire::new("slow")
+        .held_until(&release_a)
+        .failing("charged", 1);
+    let heir = Wire::new("heir").held_until(&release_b);
+    let (entered_a, entered_b) = (slow.entered.clone(), heir.entered.clone());
+    let lease = Duration::from_secs(60);
+    let dispatcher_a = Dispatcher::new(db.pool().await, slow.clone(), config(lease));
+    let dispatcher_b = Dispatcher::new(db.pool().await, heir.clone(), config(lease));
+    let running_a = tokio::spawn(async move { dispatcher_a.run_once().await });
+    within(
+        "the first dispatcher to start sending",
+        entered_a.notified(),
+    )
+    .await;
+    end_leases(&pool).await;
+    let running_b = tokio::spawn(async move { takes_over(&dispatcher_b).await });
+    within("the heir to start sending", entered_b.notified()).await;
+    let taken_over = row_of(&pool, id).await;
+
+    release_a.notify_one();
+    let late = running_a.await.unwrap().unwrap();
+    let after_the_late_failure = row_of(&pool, id).await;
+    release_b.notify_one();
+    let heir_outcome = running_b.await.unwrap();
+
+    assert_eq!(late, Some(Outcome::Fenced(id)));
+    assert!(taken_over.0.is_some());
+    assert_eq!(after_the_late_failure, taken_over);
+    assert_eq!(heir_outcome, Outcome::Delivered(id));
+    assert!(slow.payloads().is_empty());
+    assert_eq!(heir.payloads(), vec!["charged".to_owned()]);
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failing_message_is_retried_with_growing_delays_and_holds_back_the_rest_of_its_key() {
     let db = database().await;
     let pool = db.pool().await;

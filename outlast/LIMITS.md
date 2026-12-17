@@ -38,7 +38,7 @@ No module moves work it gave up on to another table.
 ## Order
 
 - The outbox keeps the order within a key and no order between keys.
-- The order within a key holds only while each send finishes within its lease. A dispatcher whose send outlives its lease can deliver its message after the dispatcher that took the message over has sent later messages of the key.
+- The order within a key holds only while each send finishes within its lease. A dispatcher whose send outlives its lease can deliver its message after the dispatcher that took the message over has sent later messages of the key: the receiver sees 1, 2, 1. `tests/outbox.rs`: `a_dispatcher_whose_send_outlives_its_lease_sends_its_message_after_later_ones_of_its_key`.
 - A deadline worker takes the deadline that has been due the longest, but several workers finish in any order, and a deadline that is tried again runs after younger ones. Do not rely on an order between deadlines.
 - The inbox orders nothing.
 - `read_all` of the events module follows the order in which the transactions began, not the order of their commits and not the order of `recorded_at`. It does not tell which of two streams changed first.
@@ -127,7 +127,6 @@ These limits and assumptions are read from the source. No test shows them.
 
 - The clock of the database is never moved in a test, forward or back.
 - The tests run every transaction at `READ COMMITTED` but two appends of the events module at `REPEATABLE READ` and one at `SERIALIZABLE`, and on PostgreSQL 18.7 and no other version. No test runs against a replica or through a failover.
-- No test shows the order of a key breaking when a send outlives its lease. The test of a late dispatcher sends one message twice.
 - No test deadlocks two publishers or two steps.
 - No test builds with `panic = "abort"`.
 - No test panics a transport or a handler that holds a lock of its own, or panics in the middle of a statement on the connection of a handler.

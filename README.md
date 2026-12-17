@@ -19,9 +19,25 @@ outlast stands on the transactional outbox pattern and on Pat Helland's *Life be
 | `events` | An append commits with your transaction, at the version you expect. One event is stored for each event id. A reader that follows `read_all` sees each committed event once, in one order that never changes | `read_all` follows the order in which transactions began, not the order of their commits. A transaction that stays open holds every reader back. No snapshots and no subscriptions |
 | `projection` | A named projection keeps its position in the transaction that wrote its rows, so an event is applied once. One runner holds a projection at a time, by a lease. An event the handler refuses stops the projection there and is counted | At least once to the handler. One runner, one event at a time. A read model is rebuilt under a new name, never in place |
 
-Every part relies on one PostgreSQL database and on the transaction you pass. A lease is not extended, so a send or a handler must finish within it. The throughput is not measured.
+Every part relies on one PostgreSQL database and on the transaction you pass. A lease is not extended, so a send or a handler must finish within it.
 
 [GUARANTEES.md](https://github.com/chrysaor/outlast/blob/main/outlast/GUARANTEES.md) says what each part guarantees and names the test that shows each guarantee. [LIMITS.md](https://github.com/chrysaor/outlast/blob/main/outlast/LIMITS.md) says where it stops.
+
+## Performance
+
+Measured against [pgmq](https://github.com/pgmq/pgmq) 1.13.2 under the same load, each on a new PostgreSQL 18.7 server on a GitHub runner with 4 CPUs. The latency of a message runs from `publish` to `Transport::send`, and that of a deadline from its due time to the write of its handler.
+
+| Load | outlast | pgmq |
+| --- | --- | --- |
+| 8 producers publish 12,000 messages: publishes a second | 3,288 | 2,540 |
+| The same, p99 latency of a message, default polling | 68.6 ms | 100.3 ms |
+| The same, with `outbox::wake_on_notify` | 8.0 ms, 2,986 publishes a second | |
+| One message every 20 ms, p99 latency, with `outbox::wake_on_notify` | 6.3 ms | 102.8 ms |
+| One deadline every 20 ms over 500,000 waiting, p99 latency | 3.3 ms | 105.1 ms |
+| 12,000 deadlines due at once, 128 at a time, p99 latency | 379 ms | 463 ms |
+| The same, 32 at a time | 779 ms | 736 ms |
+
+The deadlines were analyzed before each run: [LIMITS.md](https://github.com/chrysaor/outlast/blob/main/outlast/LIMITS.md) says what a table that was never analyzed costs. pgmq does not keep the order of a key, which outlast keeps. [outlast-bench](https://github.com/chrysaor/outlast/blob/main/outlast-bench/README.md) says how to run each load and links the runs behind these numbers.
 
 ## Install
 

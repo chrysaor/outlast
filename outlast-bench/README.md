@@ -76,3 +76,14 @@ The time from `cargo add` to a first message, measured by hand on 2026-12-17 wit
 | What the receiving side does | `Dispatcher` retries with backoff, holds a lease, keeps the order of each key and sends several keys at once | What the loop above does: no order of a key, no backoff |
 
 The two take about the same time to a first message. outlast gives more for it, and builds with the `sqlx` of today.
+
+## Results
+
+The numbers in the Performance section of the [README](../README.md) come from these runs of the Bench workflow, on `ubuntu-latest` with 4 CPUs and the image of `outlast-testkit`, PostgreSQL 18.7, on 2026-12-15:
+
+| Run | Inputs | Numbers |
+| --- | --- | --- |
+| [49610552805](https://github.com/chrysaor/outlast/actions/runs/49610552805) | `compare`, load `burst`, 1 round | Publishes a second and p99 of outlast-poll-100, outlast-notify and pgmq |
+| [49610571899](https://github.com/chrysaor/outlast/actions/runs/49610571899) | `compare`, load `trickle`, 1 round | p99 of outlast-notify and pgmq |
+| [49607833701](https://github.com/chrysaor/outlast/actions/runs/49607833701) | `deadlines`, load `backlog`, 3 rounds | Median p99 of outlast-2 and pgmq |
+| [49602656653](https://github.com/chrysaor/outlast/actions/runs/49602656653) | `deadlines`, load `wave`, `analyze`, 3 rounds | Median p99 of outlast-2c4b16, pgmq-c4, outlast-2b16 and pgmq |

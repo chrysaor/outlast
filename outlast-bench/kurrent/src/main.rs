@@ -214,7 +214,6 @@ async fn kurrentdb() -> (ContainerAsync<GenericImage>, Client) {
         .with_exposed_port(2113.tcp())
         .with_wait_for(WaitFor::Nothing)
         .with_env_var("KURRENTDB_INSECURE", "true")
-        .with_env_var("KURRENTDB_RUN_PROJECTIONS", "None")
         .with_env_var("KURRENTDB_TELEMETRY_OPTOUT", "true")
         .start()
         .await
@@ -224,9 +223,9 @@ async fn kurrentdb() -> (ContainerAsync<GenericImage>, Client) {
     let settings: ClientSettings = format!("kurrentdb://{host}:{port}?tls=false")
         .parse()
         .unwrap();
-    let client = Client::new(settings).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let client = loop {
+        let client = Client::new(settings.clone()).unwrap();
         let ready = client
             .append_to_stream(
                 "warm-up",
@@ -235,14 +234,14 @@ async fn kurrentdb() -> (ContainerAsync<GenericImage>, Client) {
             )
             .await;
         match ready {
-            Ok(_) => break,
+            Ok(_) => break client,
             Err(error) if Instant::now() < deadline => {
-                let _ = error;
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                eprintln!("waiting for kurrentdb: {error}");
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
             Err(error) => panic!("kurrentdb is not ready: {error}"),
         }
-    }
+    };
     (container, client)
 }
 

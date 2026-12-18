@@ -100,7 +100,7 @@ Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from 
 cargo run --release --manifest-path outlast-bench/kurrent/Cargo.toml
 ```
 
-It starts PostgreSQL and KurrentDB 26.2, pinned by digest, each in a container of its own with its defaults and KurrentDB without TLS or projections, and runs the same work against both with the official client, `kurrentdb` 1.2.0. Eight workers append 2000 times each, every append to one of 50 streams of the worker with the version it expects:
+It starts PostgreSQL and KurrentDB 26.2, pinned by digest, each in a container of its own with its defaults and KurrentDB without TLS, and runs the same work against both with the official client, `kurrentdb` 1.2.0. Eight workers append 2000 times each, every append to one of 50 streams of the worker with the version it expects:
 
 | Part | outlast | KurrentDB |
 | --- | --- | --- |

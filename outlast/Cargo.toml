@@ -46,6 +46,10 @@ name = "outbox_failpoints"
 required-features = ["outbox", "failpoints"]
 
 [[test]]
+name = "outbox_receiver"
+required-features = ["outbox", "inbox"]
+
+[[test]]
 name = "inbox"
 required-features = ["inbox"]
 

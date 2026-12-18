@@ -401,7 +401,7 @@ pub enum Outcome {
 /// within its lease. A send that outlives its lease can be taken over by any
 /// dispatcher, this one included, which can then send the later messages of
 /// its key before the late send ends. [`Dispatcher::with_send_timeout`]
-/// below the lease keeps each send within it.
+/// makes such a send less likely, and cannot rule it out.
 pub struct Dispatcher<T> {
     pool: PgPool,
     transport: T,
@@ -469,12 +469,19 @@ impl<T: Transport> Dispatcher<T> {
     /// failed, so its message is retried after its backoff, as after an
     /// error of the transport. Without it a send runs until it finishes.
     ///
-    /// A timeout shorter than [`DispatcherConfig::lease`] keeps every send
-    /// of this dispatcher within its lease: the dispatcher drops it and
-    /// writes the retry while the message is still its own, so no message
-    /// of the same key is sent before that message is sent again. A send
-    /// that was dropped may have reached the receiver already, so the
-    /// receiver still takes a repeat, as after any retry.
+    /// When a send times out, the dispatcher drops its future and writes
+    /// the retry under its claim token, which a lease that already ended
+    /// fences as any other write. The lease starts when the claim is
+    /// written, and in [`Dispatcher::run`] a claim can wait behind the
+    /// writes of earlier results before its send starts, so a send can
+    /// have less than the lease left. A timeout shorter than
+    /// [`DispatcherConfig::lease`] makes a send that outlives its lease
+    /// less likely, and cannot rule it out. Dropping the future stops the
+    /// local side only: an operation the receiver already took can still
+    /// take effect after the retry and after later messages of its key.
+    /// The receiver must take repeats, as after any retry, for example by
+    /// recording the message id with [`crate::inbox`] in the transaction of
+    /// its effect.
     pub fn with_send_timeout(mut self, timeout: Duration) -> Self {
         self.send_timeout = Some(timeout);
         self

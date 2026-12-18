@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-18
+
 ### Changed
 
 - `events::append` reads the stream and inserts its events in one statement. An append of one event takes one statement in place of two, and of several three in place of four (two without a transaction, in place of three). What an append answers, and what it leaves in the transaction, do not change; a batch that lost its place to another transaction reads the stream after the rollback to its savepoint, and in a `REPEATABLE READ` transaction answers the unique violation after one more try in place of at once.
@@ -120,7 +122,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/chrysaor/outlast/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/chrysaor/outlast/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/chrysaor/outlast/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/chrysaor/outlast/compare/v0.5.0...v0.6.0

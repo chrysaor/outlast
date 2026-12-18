@@ -78,6 +78,20 @@ The [Bench workflow](../.github/workflows/bench.yml) runs it on a GitHub runner 
 
 The hand-written SQL is a floor, not an equal: it checks no expected version, does not tell a repeated append from a conflict, does not refuse an event id used before, and its `n` is the order of the inserts, not of the commits, so a reader can pass an event that commits later. outlast does each of these, which LIMITS.md and GUARANTEES.md describe, and the rows say what they cost.
 
+Run [50222594721](https://github.com/chrysaor/outlast/actions/runs/50222594721) of the Bench workflow, on `ubuntu-latest` with 4 CPUs, on 2026-12-18:
+
+| Part | outlast | Hand-written SQL | Gap |
+| --- | --- | --- | --- |
+| inbox | 6,783/s, p99 1.59 ms | 7,909/s, p99 1.39 ms | 1.17x: one more statement for each message |
+| append-1 | 3,157/s, p99 14.2 ms | 8,367/s, p99 1.25 ms | 2.65x: one more statement and round trip for the head of the stream |
+| append-10 | 2,418/s, p99 18.3 ms | 5,701/s, p99 2.03 ms | 2.36x: the head, and a savepoint around the insert in a transaction |
+| read_all | 347,044 events/s | 708,649 events/s | 2.04x: every column of the event, and the filter on the oldest open transaction |
+| catch-up, `together` | 6,098 events/s | 6,679 events/s | 1.10x |
+| catch-up, each event | 1,104 events/s | | A transaction and a position write for each event |
+| live, poll 50 ms | p50 28 ms, p99 54 ms | | Half the poll on average, as a poll gives |
+
+Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
+
 ## Adoption
 
 The time from `cargo add` to a first message, measured by hand on 2026-12-17 with outlast 0.6.0 and the pgmq crate 0.33.7, each in a new crate against `postgres:18.7-alpine3.24`. The task: change a row of business data and publish a message in one transaction, then receive the message and print it. Each first build took 13 to 15 s.

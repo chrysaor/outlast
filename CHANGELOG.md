@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-18
+
 ### Added
 
 - `Dispatcher::with_send_timeout` drops a send that has not finished in time and retries its message after its backoff, as after an error of the transport. With a timeout below the lease, no send outlives its lease, so a dispatcher no longer delivers a message of a key after later ones. Opt-in: without it a send runs until it finishes, as before.
@@ -104,7 +106,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/chrysaor/outlast/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/chrysaor/outlast/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/chrysaor/outlast/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/chrysaor/outlast/compare/v0.3.0...v0.4.0

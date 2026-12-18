@@ -682,7 +682,7 @@ async fn statements_of_an_append(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_append_of_one_event_takes_two_statements_and_of_several_four() {
+async fn an_append_of_one_event_takes_one_statement_and_of_several_three() {
     let db = database().await;
     let pool = db.pool().await;
     let stream = book("dune");
@@ -697,9 +697,9 @@ async fn an_append_of_one_event_takes_two_statements_and_of_several_four() {
     .await;
     let after = statements_of_an_append(&pool, &stream, Expected::Any, &[pages(5)]).await;
 
-    assert_eq!(one, (Appended::Written { version: 1 }, 2));
-    assert_eq!(several, (Appended::Written { version: 4 }, 4));
-    assert_eq!(after, (Appended::Written { version: 5 }, 2));
+    assert_eq!(one, (Appended::Written { version: 1 }, 1));
+    assert_eq!(several, (Appended::Written { version: 4 }, 3));
+    assert_eq!(after, (Appended::Written { version: 5 }, 1));
     assert_eq!(total(&everything(&pool).await), [1, 2, 3, 4, 5]);
 }
 
@@ -904,8 +904,7 @@ async fn a_batch_refused_without_a_transaction_writes_none_of_its_events() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_batch_in_a_repeatable_read_transaction_that_lost_its_place_answers_the_database_error_at_once()
- {
+async fn a_batch_in_a_repeatable_read_transaction_that_lost_its_place_answers_the_database_error() {
     let db = database().await;
     let pool = db.pool().await;
     let stream = book("dune");
@@ -1013,7 +1012,7 @@ async fn a_batch_in_a_serializable_transaction_that_lost_its_place_to_another_le
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_append_of_several_events_without_a_transaction_takes_three_statements() {
+async fn an_append_of_several_events_without_a_transaction_takes_two_statements() {
     let db = database().await;
     let pool = db.pool().await;
     let stream = book("dune");
@@ -1028,7 +1027,7 @@ async fn an_append_of_several_events_without_a_transaction_takes_three_statement
     .await;
 
     assert_eq!(appended.unwrap(), Appended::Written { version: 2 });
-    assert_eq!(count, 3);
+    assert_eq!(count, 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- `events::append` reads the stream and inserts its events in one statement. An append of one event takes one statement in place of two, and of several three in place of four (two without a transaction, in place of three). What an append answers, and what it leaves in the transaction, do not change; a batch that lost its place to another transaction reads the stream after the rollback to its savepoint, and in a `REPEATABLE READ` transaction answers the unique violation after one more try in place of at once.
+
 ### Fixed
 
 - `events::append` no longer slows down as the store grows on a connection that began on a small store. The query that reads the head of the stream and checks the event ids is a prepared statement, and after five runs PostgreSQL keeps a generic plan; a generic plan made while the table was empty scanned the whole table for the event ids. The query now looks each event id up in its unique index, a plan that stays right at any size, so it is still prepared once and planned once for each connection. On a store of 160,000 events, eight workers append ten events at a time 3.4 times faster, with a p99 of 4.2 ms in place of 25 ms (`parts` in `outlast-bench`).

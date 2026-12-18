@@ -64,6 +64,34 @@ River ran in an earlier version of this harness (pull request #25 and the one th
 
 The [Bench workflow](../.github/workflows/bench.yml) runs it on a GitHub runner by hand, so that numbers come from a machine with nothing else on it. Compare numbers only within one run.
 
+## Parts
+
+`cargo run --release -p outlast-bench --bin parts` compares the inbox, the event store and projections with the SQL a team would write by hand for the same job on the same server. Eight workers run 2000 operations each, every operation in its own transaction. It prints the rate, p50, p95 and p99 of each operation, and from `pg_stat_statements` and `pg_stat_database` the statements the server ran, the commits and the WAL for each operation. With `STATEMENTS` set it prints the statements of each part too.
+
+| Part | outlast | Hand-written SQL |
+| --- | --- | --- |
+| inbox | `inbox::receive`, then a business insert when it returns `First`; one id in ten repeats the last one | One statement: an insert into a table of ids with `ON CONFLICT DO NOTHING` and the business insert from what it returned. `none` is the business insert alone |
+| append-1, append-10 | `events::append` of 1 or 10 events with `Expected::Version`, over 50 streams of each worker | One insert of the events at the next versions, with a unique key on stream and version |
+| read_all | `events::read_all` through every event, 1000 at a time | `WHERE n > $1 ORDER BY n LIMIT 1000` on an identity column |
+| catch-up | A `Runner` of a projection that counts the events of each stream, `batch` 100, with `together` false (`outlast-each`) and true (`outlast-tgthr`) | A loop that locks its position, reads 100 events, counts them and moves the position, in one transaction |
+| live | A `Runner` polling every 1 s or 50 ms while one stream gets 300 appends 20 ms apart; latency from the append, before its commit, to the apply | |
+
+The hand-written SQL is a floor, not an equal: it checks no expected version, does not tell a repeated append from a conflict, does not refuse an event id used before, and its `n` is the order of the inserts, not of the commits, so a reader can pass an event that commits later. outlast does each of these, which LIMITS.md and GUARANTEES.md describe, and the rows say what they cost.
+
+Run [50222594721](https://github.com/chrysaor/outlast/actions/runs/50222594721) of the Bench workflow, on `ubuntu-latest` with 4 CPUs, on 2026-12-18:
+
+| Part | outlast | Hand-written SQL | Gap |
+| --- | --- | --- | --- |
+| inbox | 6,783/s, p99 1.59 ms | 7,909/s, p99 1.39 ms | 1.17x: one more statement for each message |
+| append-1 | 3,157/s, p99 14.2 ms | 8,367/s, p99 1.25 ms | 2.65x: one more statement and round trip for the head of the stream |
+| append-10 | 2,418/s, p99 18.3 ms | 5,701/s, p99 2.03 ms | 2.36x: the head, and a savepoint around the insert in a transaction |
+| read_all | 347,044 events/s | 708,649 events/s | 2.04x: every column of the event, and the filter on the oldest open transaction |
+| catch-up, `together` | 6,098 events/s | 6,679 events/s | 1.10x |
+| catch-up, each event | 1,104 events/s | | A transaction and a position write for each event |
+| live, poll 50 ms | p50 28 ms, p99 54 ms | | Half the poll on average, as a poll gives |
+
+Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
+
 ## Adoption
 
 The time from `cargo add` to a first message, measured by hand on 2026-12-17 with outlast 0.6.0 and the pgmq crate 0.33.7, each in a new crate against `postgres:18.7-alpine3.24`. The task: change a row of business data and publish a message in one transaction, then receive the message and print it. Each first build took 13 to 15 s.

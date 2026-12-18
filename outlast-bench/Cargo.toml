@@ -13,4 +13,5 @@ outlast = { path = "../outlast" }
 outlast-testkit = { path = "../outlast-testkit" }
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["json"] }
+uuid.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }

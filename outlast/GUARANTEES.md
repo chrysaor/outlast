@@ -8,7 +8,7 @@ The paths of the tests are relative to the `outlast` directory of the repository
 
 | Module | How often your code runs | Order | What a crash leaves |
 | --- | --- | --- | --- |
-| `outbox` | `Transport::send` runs at least once for each message, and more than once after a crash or a lease that ended | The messages of one key in the order of the commits that published them, while each send finishes within its lease ([Order](LIMITS.md#order)). No order between keys | The message, until a send returned `Ok` and the delete committed |
+| `outbox` | `Transport::send` runs at least once for each message, and more than once after a crash or a lease that ended | The messages of one key in the order of the commits that published them, while each send finishes within its lease, which `Dispatcher::with_send_timeout` below the lease ensures ([Order](LIMITS.md#order)). No order between keys | The message, until a send returned `Ok` and the delete committed |
 | `inbox` | The handling that commits happens once for each consumer and message id, while the record is kept | None. It only drops repeats | The record, if your transaction committed |
 | `deadline` | `DeadlineHandler::handle` runs at least once for each due deadline. Its writes on the connection it receives commit once | None that you can rely on | The deadline, until a handler succeeded and its transaction committed |
 | `saga` | The writes of a step commit once for each message id. Its commands are sent at least once | The steps of one instance run one after the other, and its commands are sent in the order of the steps | The state of the last step that committed, with its commands and its deadline |

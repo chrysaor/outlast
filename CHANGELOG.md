@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `Dispatcher::with_send_timeout` drops a send that has not finished in time and retries its message after its backoff, as after an error of the transport. With a timeout below the lease, no send outlives its lease, so a dispatcher no longer delivers a message of a key after later ones. Opt-in: without it a send runs until it finishes, as before.
+
 ### Changed
 
 - The Example of the README is a whole program that creates the tables on a new database, publishes a message in the transaction of a business write and prints it from a dispatcher. It is `examples/first_message.rs`, and a test keeps it and the README the same. Its Ctrl-C needs the `signal` feature of `tokio`, which the Install section now lists. The README of the crate gains the row of the `relay` module, which only the README of the repository had.

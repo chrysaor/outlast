@@ -400,12 +400,14 @@ pub enum Outcome {
 /// table. At most one message per key is in flight while each send finishes
 /// within its lease. A send that outlives its lease can be taken over by any
 /// dispatcher, this one included, which can then send the later messages of
-/// its key before the late send ends.
+/// its key before the late send ends. [`Dispatcher::with_send_timeout`]
+/// below the lease keeps each send within it.
 pub struct Dispatcher<T> {
     pool: PgPool,
     transport: T,
     kinds: Vec<String>,
     config: DispatcherConfig,
+    send_timeout: Option<Duration>,
     panics: Panics,
     wake: Wake,
     #[cfg(feature = "failpoints")]
@@ -443,6 +445,7 @@ impl<T: Transport> Dispatcher<T> {
             transport,
             kinds,
             config,
+            send_timeout: None,
             panics: Panics::default(),
             wake: Wake(Default::default()),
             #[cfg(feature = "failpoints")]
@@ -460,6 +463,21 @@ impl<T: Transport> Dispatcher<T> {
     /// it before the dispatcher moves into its task.
     pub fn wake(&self) -> Wake {
         self.wake.clone()
+    }
+
+    /// Drops a send that has not finished after `timeout` and records it as
+    /// failed, so its message is retried after its backoff, as after an
+    /// error of the transport. Without it a send runs until it finishes.
+    ///
+    /// A timeout shorter than [`DispatcherConfig::lease`] keeps every send
+    /// of this dispatcher within its lease: the dispatcher drops it and
+    /// writes the retry while the message is still its own, so no message
+    /// of the same key is sent before that message is sent again. A send
+    /// that was dropped may have reached the receiver already, so the
+    /// receiver still takes a repeat, as after any retry.
+    pub fn with_send_timeout(mut self, timeout: Duration) -> Self {
+        self.send_timeout = Some(timeout);
+        self
     }
 
     /// Stops this dispatcher where `registry` says, at the places that
@@ -713,10 +731,20 @@ impl<T: Transport> Dispatcher<T> {
     }
 
     async fn send(&self, message: &Message, outliving_panics: bool) -> Result<(), BoxError> {
-        if outliving_panics {
-            self.panics.caught(self.transport.send(message)).await?
-        } else {
-            self.transport.send(message).await
+        let sent = async {
+            if outliving_panics {
+                self.panics.caught(self.transport.send(message)).await?
+            } else {
+                self.transport.send(message).await
+            }
+        };
+        match self.send_timeout {
+            Some(timeout) => tokio::time::timeout(timeout, sent)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(format!("the send did not finish within {timeout:?}").into())
+                }),
+            None => sent.await,
         }
     }
 

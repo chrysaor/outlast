@@ -1507,3 +1507,73 @@ async fn a_claim_reaches_the_messages_it_takes_through_an_index_however_many_wai
         "the claim reads the whole table under a generic plan:\n{plan}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_that_outlasts_the_send_timeout_is_dropped_and_retried_while_the_dispatcher_holds_the_lease()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    make_available(&pool).await;
+    let wire = FirstHeld::default();
+    let dispatcher = Dispatcher::new(pool.clone(), wire.clone(), config(Duration::from_secs(30)))
+        .with_send_timeout(Duration::from_millis(50));
+
+    let outcome = within("the send to time out", dispatcher.run_once())
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(outcome, Some(Outcome::Retrying { attempt: 1, .. })),
+        "{outcome:?}"
+    );
+    let (token, lease_until, _, last_error, attempts) = row_of(&pool, id).await;
+    assert_eq!((token, lease_until, attempts), (None, None, 1));
+    assert!(
+        last_error.as_deref().unwrap_or_default().contains("50ms"),
+        "{last_error:?}"
+    );
+    wire.release.notify_one();
+    make_available(&pool).await;
+    assert!(matches!(
+        dispatcher.run_once().await.unwrap(),
+        Some(Outcome::Delivered(_))
+    ));
+    assert_eq!(wire.sent(), vec!["charged"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_dispatcher_whose_send_timeout_is_below_its_lease_never_sends_a_key_out_of_order()
+{
+    let db = database().await;
+    let pool = db.pool().await;
+    publish(&pool, "wallet-1", "note", "1").await.unwrap();
+    publish(&pool, "wallet-1", "note", "2").await.unwrap();
+    make_available(&pool).await;
+    let wire = FirstHeld::default();
+    let running = Running::start(
+        Dispatcher::new(
+            db.pool().await,
+            wire.clone(),
+            DispatcherConfig {
+                backoff: Backoff {
+                    first: Duration::from_millis(10),
+                    max: Duration::from_millis(10),
+                },
+                ..sending_at_once(2, Duration::from_millis(20))
+            },
+        )
+        .with_send_timeout(Duration::from_millis(100)),
+    );
+    within("the first send to start", wire.entered.notified()).await;
+
+    eventually("the dispatcher to send 1 again, then 2", || async {
+        (wire.sent() == ["1", "2"] && left_in_outbox(&pool).await == 0).then_some(())
+    })
+    .await;
+    wire.release.notify_one();
+    running.shut_down().await;
+
+    assert_eq!(wire.sent(), vec!["1", "2"]);
+    assert_eq!(wire.calls.load(Ordering::SeqCst), 3);
+}

@@ -92,6 +92,24 @@ Run [50222594721](https://github.com/chrysaor/outlast/actions/runs/50222594721) 
 
 Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
 
+## KurrentDB
+
+`outlast-bench/kurrent` compares the event store of outlast with [KurrentDB](https://www.kurrent.io/) (EventStoreDB), the best player for event stores. It is a crate of its own, outside the workspace, so that the gRPC client of KurrentDB and what it pulls in stay out of the dependencies of the workspace and of `cargo deny`:
+
+```
+cargo run --release --manifest-path outlast-bench/kurrent/Cargo.toml
+```
+
+It starts PostgreSQL and KurrentDB 26.2, pinned by digest, each in a container of its own with its defaults and KurrentDB without TLS or projections, and runs the same work against both with the official client, `kurrentdb` 1.2.0. Eight workers append 2000 times each, every append to one of 50 streams of the worker with the version it expects:
+
+| Part | outlast | KurrentDB |
+| --- | --- | --- |
+| append-1, append-10 | `events::append` of 1 or 10 events in a transaction of its own | `append_to_stream` of 1 or 10 events with `StreamState::StreamRevision` |
+| append-1+row | The append and an insert of a business row in one PostgreSQL transaction | The append, then the insert in PostgreSQL on its own: a process that stops between them leaves one without the other |
+| read_all | `events::read_all` through every event, 1000 at a time | `read_all` forwards from the last position, 1000 at a time, without system events, each payload parsed as JSON |
+
+`ORDER`, `outlast,kurrentdb` by default, sets which system runs first in each part. The `kurrent` job of the Bench workflow runs it once in each order. The image of KurrentDB is built for x86-64 only, so the numbers come from that job: on an ARM machine KurrentDB runs under emulation.
+
 ## Adoption
 
 The time from `cargo add` to a first message, measured by hand on 2026-12-17 with outlast 0.6.0 and the pgmq crate 0.33.7, each in a new crate against `postgres:18.7-alpine3.24`. The task: change a row of business data and publish a message in one transaction, then receive the message and print it. Each first build took 13 to 15 s.

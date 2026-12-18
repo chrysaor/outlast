@@ -1,0 +1,19 @@
+[package]
+name = "outlast-bench-kurrent"
+description = "outlast against KurrentDB, apart from the workspace so that the client of KurrentDB stays out of its dependencies."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+kurrentdb = "1.2.0"
+outlast = { path = "../../outlast" }
+outlast-testkit = { path = "../../outlast-testkit" }
+serde_json = "1.0.157"
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "json"] }
+testcontainers = { version = "0.28.0", default-features = false }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "sync"] }

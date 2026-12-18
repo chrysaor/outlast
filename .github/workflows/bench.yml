@@ -101,3 +101,26 @@ jobs:
             cat parts.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  kurrent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Run
+        run: |
+          set -o pipefail
+          nproc
+          cargo build --release --locked --manifest-path outlast-bench/kurrent/Cargo.toml
+          for order in outlast,kurrentdb kurrentdb,outlast; do
+            echo "order: $order" | tee -a kurrent.txt
+            ORDER=$order outlast-bench/kurrent/target/release/outlast-bench-kurrent | tee -a kurrent.txt
+          done
+          {
+            echo '```'
+            cat kurrent.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

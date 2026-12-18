@@ -287,17 +287,19 @@ async fn head(conn: &mut PgConnection, stream: &Stream, ids: &[Uuid]) -> Result<
         "SELECT pg_current_xact_id()::text::bigint AS own_transaction, \
                 COALESCE(last.version, 0) AS version, \
                 COALESCE(last.transaction_id, 0) AS transaction, \
-                (SELECT count(*) FROM outlast_event \
-                  WHERE event_id = ANY($3) AND stream_kind = $1 AND stream_id = $2) AS repeated, \
-                (SELECT COALESCE(max(version), 0) FROM outlast_event \
-                  WHERE event_id = ANY($3) AND stream_kind = $1 AND stream_id = $2) AS repeated_version, \
-                (SELECT event_id FROM outlast_event WHERE event_id = ANY($3) LIMIT 1) AS used \
-         FROM (SELECT 1) AS one \
+                known.repeated, known.repeated_version, known.used \
+         FROM (SELECT count(*) FILTER (WHERE taken.stream_kind = $1 AND taken.stream_id = $2) AS repeated, \
+                      COALESCE(max(taken.version) \
+                               FILTER (WHERE taken.stream_kind = $1 AND taken.stream_id = $2), 0) \
+                        AS repeated_version, \
+                      (array_agg(taken.event_id))[1] AS used \
+               FROM unnest($3::uuid[]) AS wanted(id) \
+               CROSS JOIN LATERAL (SELECT stream_kind, stream_id, version, event_id FROM outlast_event \
+                                   WHERE event_id = wanted.id OFFSET 0) AS taken) AS known \
          LEFT JOIN LATERAL (SELECT version, transaction_id FROM outlast_event \
                              WHERE stream_kind = $1 AND stream_id = $2 \
                              ORDER BY version DESC LIMIT 1) AS last ON true",
     )
-    .persistent(false)
     .bind(&stream.kind)
     .bind(&stream.id)
     .bind(ids)

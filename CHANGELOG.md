@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-18
+
 ### Changed
 
 - The documents of `Dispatcher::with_send_timeout` no longer say that a timeout below the lease keeps each send within it. The lease starts at the claim, which in `run` can wait behind the writes of earlier results, and a dropped send may already have reached the receiver. The timeout makes a late send less likely; the order of a key at the receiver needs a receiver that records message ids, which LIMITS.md, Order, describes and a new test shows. The behavior did not change.
@@ -110,7 +112,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/chrysaor/outlast/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/chrysaor/outlast/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/chrysaor/outlast/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/chrysaor/outlast/compare/v0.4.0...v0.5.0

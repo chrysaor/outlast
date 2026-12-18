@@ -110,6 +110,19 @@ It starts PostgreSQL and KurrentDB 26.2, pinned by digest, each in a container o
 
 `ORDER`, `outlast,kurrentdb` by default, sets which system runs first in each part. The `kurrent` job of the Bench workflow runs it once in each order. The image of KurrentDB is built for x86-64 only, so the numbers come from that job: on an ARM machine KurrentDB runs under emulation.
 
+The official Rust client builds its connector with `HttpConnector::new()` and does not set `TCP_NODELAY`, so a request that follows a pause waits for the delayed acknowledgement of the server, about 40 ms on Linux. The job therefore runs KurrentDB twice: `kurrentdb` with the client as published, what a team that adopts it from Rust gets, and `kurrentdb-nodelay` with the same client built with one line added, `http.set_nodelay(true)`, which is what the server can do. The job adds that line in a copy of the client and builds against it with `patch.crates-io`; the repository holds no copy.
+
+Run [50286408351](https://github.com/chrysaor/outlast/actions/runs/50286408351) of the Bench workflow, on `ubuntu-latest` with 4 CPUs, on 2026-12-18, the range over the two orders of each pair:
+
+| Part | outlast | kurrentdb | kurrentdb-nodelay |
+| --- | --- | --- | --- |
+| append-1 | 1,688-1,996/s, p50 3.4 ms | 2,380-2,970/s, p50 1.9-2.4 ms | 2,877-3,280/s, p50 1.9-2.3 ms |
+| append-10 | 2,067-2,311/s, p50 2.9 ms | 2,400-2,609/s, p50 2.0-2.1 ms | 1,914-3,631/s, p50 1.8-1.9 ms |
+| append-1+row | 1,387-1,984/s, p50 3.6-3.7 ms, one transaction | 213-280/s, p50 42 ms, two writes | 2,297-2,593/s, p50 2.2-2.3 ms, two writes |
+| read_all | 260,332-271,040 events/s, p50 3.5-3.6 ms a page | 21,049-21,237 events/s, p50 46-47 ms a page | 101,681-117,570 events/s, p50 8.4-9.1 ms a page |
+
+KurrentDB appends faster with a client that sets `TCP_NODELAY`: 1.4 to 1.9 times the rate of outlast for one event, 0.9 to 1.6 times for ten, at about 1 ms less at the p50 of each append. outlast reads `read_all` 2.2 to 2.7 times as fast as KurrentDB, and 12 times as fast as the published Rust client. With a business row, outlast writes the row and the events in one transaction; KurrentDB cannot, so a process that stops between its two writes leaves one without the other, and the application needs an outbox or a check of its own to repair it. outlast runs in the database the application already has; KurrentDB is a second server to run, back up and watch. The p99 of both moved between 13 and 58 ms from run to run on the shared runner, so only the rates and the p50 are compared here.
+
 ## Adoption
 
 The time from `cargo add` to a first message, measured by hand on 2026-12-17 with outlast 0.6.0 and the pgmq crate 0.33.7, each in a new crate against `postgres:18.7-alpine3.24`. The task: change a row of business data and publish a message in one transaction, then receive the message and print it. Each first build took 13 to 15 s.

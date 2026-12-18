@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The documents of `Dispatcher::with_send_timeout` no longer say that a timeout below the lease keeps each send within it. The lease starts at the claim, which in `run` can wait behind the writes of earlier results, and a dropped send may already have reached the receiver. The timeout makes a late send less likely; the order of a key at the receiver needs a receiver that records message ids, which LIMITS.md, Order, describes and a new test shows. The behavior did not change.
+
 ## [0.6.1] - 2026-12-18
 
 ### Added

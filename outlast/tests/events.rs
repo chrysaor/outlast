@@ -1193,3 +1193,146 @@ async fn an_append_on_a_connection_that_began_on_an_empty_store_reads_no_more_th
 
     assert_eq!(scans, 0);
 }
+
+fn event_of(writer: u32, round: u32, part: u32) -> NewEvent {
+    pages(writer * 1000 + round * 10 + part).with_id(uuid::Uuid::from_u128(
+        u128::from(writer * 1000 + round * 10 + part) + 1,
+    ))
+}
+
+async fn write_rounds(pool: PgPool, stream: Stream, writer: u32, rounds: u32) -> Vec<u32> {
+    let mut committed = Vec::new();
+    for round in 0..rounds {
+        let size = 1 + (writer + round) % 3;
+        let events: Vec<NewEvent> = (0..size)
+            .map(|part| event_of(writer, round, part))
+            .collect();
+        let checks_version = writer.is_multiple_of(2);
+        loop {
+            let mut tx = pool.begin().await.unwrap();
+            append(
+                &mut tx,
+                &book(&format!("own-{writer}")),
+                Expected::Any,
+                &[pages(writer * 1000 + round * 10)],
+            )
+            .await
+            .unwrap();
+            let expected = if checks_version {
+                let seen = read_stream(&mut *tx, &stream, 0, 10_000).await.unwrap();
+                Expected::Version(seen.last().map_or(0, |event| event.version))
+            } else {
+                Expected::Any
+            };
+            match append(&mut tx, &stream, expected, &events).await {
+                Ok(Appended::Written { .. }) => {}
+                Err(error) if error.should_retry() => {
+                    tx.rollback().await.unwrap();
+                    continue;
+                }
+                other => panic!("writer {writer} round {round}: {other:?}"),
+            }
+            if round % 5 == 4 {
+                tx.rollback().await.unwrap();
+                break;
+            }
+            tx.commit().await.unwrap();
+            committed.extend((0..size).map(|part| writer * 1000 + round * 10 + part));
+            let again = append_committed(&pool, &stream, Expected::Any, &events)
+                .await
+                .unwrap();
+            assert!(matches!(again, Appended::Repeated { .. }), "{again:?}");
+            break;
+        }
+    }
+    committed
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn many_writers_in_many_processes_leave_one_stream_whole_and_read_all_passes_none_of_their_events()
+ {
+    let db = database().await;
+    let processes = [
+        db.pool().await,
+        db.pool().await,
+        db.pool().await,
+        db.pool().await,
+    ];
+    let stream = book("shared");
+    let writers: u32 = 16;
+    let rounds: u32 = 15;
+
+    let reader = tokio::spawn({
+        let pool = processes[0].clone();
+        async move {
+            let mut seen = Vec::new();
+            let mut from = Position::START;
+            for _ in 0..200 {
+                let page = read_all(&pool, from, 7).await.unwrap();
+                if let Some(last) = page.last() {
+                    from = last.position;
+                }
+                seen.extend(page);
+                tokio::task::yield_now().await;
+            }
+            seen
+        }
+    });
+    let tasks: Vec<_> = (0..writers)
+        .map(|writer| {
+            tokio::spawn(write_rounds(
+                processes[writer as usize % processes.len()].clone(),
+                stream.clone(),
+                writer,
+                rounds,
+            ))
+        })
+        .collect();
+    let mut committed = Vec::new();
+    for task in tasks {
+        committed.extend(within("a writer to finish", task).await.unwrap());
+    }
+    let seen_while_writing = reader.await.unwrap();
+
+    let stored = read_stream(&processes[0], &stream, 0, 10_000)
+        .await
+        .unwrap();
+    let versions: Vec<u64> = stored.iter().map(|event| event.version).collect();
+    assert_eq!(versions, (1..=committed.len() as u64).collect::<Vec<_>>());
+    let mut written = total(&stored);
+    for writer in 0..writers {
+        let own: Vec<u32> = written
+            .iter()
+            .copied()
+            .filter(|value| value / 1000 == writer)
+            .collect();
+        let mut sorted = own.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            own, sorted,
+            "the events of writer {writer} are out of order"
+        );
+    }
+    written.sort_unstable();
+    committed.sort_unstable();
+    assert_eq!(written, committed);
+
+    let mut all = Vec::new();
+    let mut from = Position::START;
+    loop {
+        let page = read_all(&processes[1], from, 7).await.unwrap();
+        let Some(last) = page.last() else { break };
+        from = last.position;
+        all.extend(page);
+    }
+    let shared: Vec<Recorded> = all
+        .iter()
+        .filter(|event| event.stream == stream)
+        .cloned()
+        .collect();
+    assert_eq!(shared, stored);
+    assert_eq!(
+        seen_while_writing.as_slice(),
+        &all[..seen_while_writing.len()]
+    );
+}

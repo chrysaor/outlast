@@ -114,10 +114,22 @@ jobs:
         run: |
           set -o pipefail
           nproc
-          cargo build --release --locked --manifest-path outlast-bench/kurrent/Cargo.toml
+          manifest=outlast-bench/kurrent/Cargo.toml
+          cargo build --release --locked --manifest-path "$manifest"
+          cargo fetch --locked --manifest-path "$manifest"
+          client=$(find "$HOME/.cargo/registry/src" -maxdepth 2 -type d -name 'kurrentdb-1.2.0' | head -n 1)
+          cp -r "$client" "$RUNNER_TEMP/kurrentdb-nodelay"
+          sed -i 's/http.enforce_http(false);/http.enforce_http(false); http.set_nodelay(true);/' "$RUNNER_TEMP/kurrentdb-nodelay/src/grpc.rs"
+          grep -q 'http.set_nodelay(true);' "$RUNNER_TEMP/kurrentdb-nodelay/src/grpc.rs"
+          cargo build --release --manifest-path "$manifest" --target-dir "$RUNNER_TEMP/nodelay" \
+            --config "patch.crates-io.kurrentdb.path=\"$RUNNER_TEMP/kurrentdb-nodelay\""
           for order in outlast,kurrentdb kurrentdb,outlast; do
             echo "order: $order" | tee -a kurrent.txt
             ORDER=$order outlast-bench/kurrent/target/release/outlast-bench-kurrent | tee -a kurrent.txt
+          done
+          for order in outlast,kurrentdb-nodelay kurrentdb-nodelay,outlast; do
+            echo "order: $order" | tee -a kurrent.txt
+            ORDER=$order "$RUNNER_TEMP/nodelay/release/outlast-bench-kurrent" | tee -a kurrent.txt
           done
           {
             echo '```'

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `events::append` no longer slows down as the store grows on a connection that began on a small store. The query that reads the head of the stream and checks the event ids was a prepared statement, and after five runs PostgreSQL kept a generic plan made while the table was empty, which scanned the whole table for the event ids. It is now planned for its values at each call: on a store of 160,000 events, eight workers append ten events at a time three times faster, with a p99 of 5 ms in place of 25 ms (`parts` in `outlast-bench`).
+
 ## [0.6.2] - 2026-12-18
 
 ### Changed

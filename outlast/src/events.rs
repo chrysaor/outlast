@@ -297,6 +297,7 @@ async fn head(conn: &mut PgConnection, stream: &Stream, ids: &[Uuid]) -> Result<
                              WHERE stream_kind = $1 AND stream_id = $2 \
                              ORDER BY version DESC LIMIT 1) AS last ON true",
     )
+    .persistent(false)
     .bind(&stream.kind)
     .bind(&stream.id)
     .bind(ids)

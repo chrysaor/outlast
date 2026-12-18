@@ -1133,3 +1133,64 @@ async fn a_batch_whose_append_was_dropped_after_its_insert_is_whole_when_the_cal
     assert_eq!(markers, ["after", "before"]);
     assert_eq!(versions, [1, 2, 3]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_append_on_a_connection_that_began_on_an_empty_store_reads_no_more_than_its_stream_once_the_store_grows()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let mut conn = pool.acquire().await.unwrap();
+    for i in 0..8 {
+        let mut tx = sqlx::Acquire::begin(&mut *conn).await.unwrap();
+        append(
+            &mut tx,
+            &book(&format!("early-{i}")),
+            Expected::NoStream,
+            &[pages(1)],
+        )
+        .await
+        .unwrap();
+        append(
+            &mut tx,
+            &book(&format!("early-pair-{i}")),
+            Expected::NoStream,
+            &[pages(1), pages(2)],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO outlast_event (stream_kind, stream_id, version, event_id, event_type, payload, metadata) \
+         SELECT 'book', 'filler-' || g, 1, gen_random_uuid(), 'pages-read', '{}', '{}' \
+         FROM generate_series(1, 20000) AS g",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut tx = sqlx::Acquire::begin(&mut *conn).await.unwrap();
+    append(&mut tx, &book("late"), Expected::NoStream, &[pages(1)])
+        .await
+        .unwrap();
+    append(
+        &mut tx,
+        &book("late-pair"),
+        Expected::NoStream,
+        &[pages(1), pages(2)],
+    )
+    .await
+    .unwrap();
+    read_stream(&mut *tx, &book("early-1"), 0, 10)
+        .await
+        .unwrap();
+    let scans: i64 = sqlx::query_scalar(
+        "SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname = 'outlast_event'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(scans, 0);
+}

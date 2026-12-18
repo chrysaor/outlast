@@ -403,8 +403,7 @@ async fn live(pool: &PgPool, poll: Duration) -> Vec<u64> {
     }
     stop.send(()).unwrap();
     running.await.unwrap();
-    let latencies = seen.0.lock().unwrap().clone();
-    latencies
+    seen.0.lock().unwrap().clone()
 }
 
 fn print_read(part: &str, system: &str, unit: &str, events: usize, seconds: f64, lat: Vec<u64>) {

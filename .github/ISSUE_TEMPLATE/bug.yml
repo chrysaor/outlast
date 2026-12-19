@@ -1,0 +1,53 @@
+name: Bug
+description: outlast did something other than what its documents say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: A vulnerability goes through "Report a vulnerability" on the Security tab, not here.
+  - type: input
+    id: version
+    attributes:
+      label: outlast version and features
+      placeholder: 0.6.3, default features
+    validations:
+      required: true
+  - type: input
+    id: postgres
+    attributes:
+      label: PostgreSQL version
+      placeholder: "18.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: isolation
+    attributes:
+      label: Isolation level of the transaction
+      options:
+        - READ COMMITTED
+        - REPEATABLE READ
+        - SERIALIZABLE
+        - No transaction
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: The smallest code or SQL that shows it, and which process or transaction does what, in order.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: What should have happened, and the line of GUARANTEES.md or of the documents that says so, if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: What happened, with the error or the rows you saw.
+    validations:
+      required: true

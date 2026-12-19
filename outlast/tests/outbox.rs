@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 async fn database() -> Postgres {
-    Postgres::start(MIGRATIONS).await
+    Postgres::start_with(MIGRATIONS, &[("track_commit_timestamp", "on")]).await
 }
 
 #[derive(Clone)]
@@ -402,7 +402,7 @@ async fn a_failing_message_is_retried_with_growing_delays_and_holds_back_the_res
 
     let first = dispatcher.run_once().await.unwrap();
     let waits: f64 = sqlx::query_scalar(
-        "SELECT EXTRACT(EPOCH FROM available_at - now())::float8 FROM outlast_outbox WHERE message_id = $1",
+        "SELECT EXTRACT(EPOCH FROM available_at - pg_xact_commit_timestamp(xmin))::float8 FROM outlast_outbox WHERE message_id = $1",
     )
     .bind(a1)
     .fetch_one(&pool)
@@ -749,7 +749,7 @@ async fn a_message_carries_the_id_it_was_published_with_on_every_attempt() {
 async fn retry_of(pool: &PgPool, payload: &str) -> Option<(i32, bool, f64, Option<String>)> {
     sqlx::query_as(
         "SELECT attempts, lease_token IS NULL AND lease_until IS NULL, \
-                extract(epoch FROM available_at - now())::float8, last_error \
+                extract(epoch FROM available_at - pg_xact_commit_timestamp(xmin))::float8, last_error \
          FROM outlast_outbox WHERE payload #>> '{}' = $1 AND last_error IS NOT NULL",
     )
     .bind(payload)
@@ -1480,8 +1480,9 @@ async fn a_claim_reaches_the_messages_it_takes_through_an_index_however_many_wai
     let db = database().await;
     let pool = db.pool().await;
     sqlx::query(
-        "INSERT INTO outlast_outbox (message_id, key, kind, payload) \
-         SELECT gen_random_uuid(), 'key-' || n, 'many', '{}' FROM generate_series(1, 20000) n",
+        "INSERT INTO outlast_outbox (message_id, key, kind, payload, available_at) \
+         SELECT gen_random_uuid(), 'key-' || n, 'many', '{}', now() - interval '1 minute' \
+         FROM generate_series(1, 20000) n",
     )
     .execute(&pool)
     .await

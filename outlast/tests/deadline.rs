@@ -1556,3 +1556,34 @@ async fn a_claim_reaches_the_deadlines_it_takes_through_an_index_however_many_wa
         "the claim reads the whole table under a generic plan:\n{plan}"
     );
 }
+
+#[tokio::test]
+async fn a_claim_planned_while_no_deadline_is_due_still_reaches_them_through_an_index() {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query(
+        "INSERT INTO outlast_deadline (id, kind, payload, due_at) \
+         SELECT gen_random_uuid(), 'many', '{}', now() + interval '1 hour' FROM generate_series(1, 20000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE outlast_deadline")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let plan = outlast_testkit::generic_plan(
+        &pool,
+        include_str!("../src/sql/deadline_claim.sql"),
+        "gen_random_uuid(), 30, ARRAY['many'], 10, 1",
+    )
+    .await;
+    assert!(
+        plan.contains(" on outlast_deadline"),
+        "the plan reads no table:\n{plan}"
+    );
+    assert!(
+        !plan.contains("Seq Scan on outlast_deadline"),
+        "a claim planned while nothing was due reads the whole table:\n{plan}"
+    );
+}

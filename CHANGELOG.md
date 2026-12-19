@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- `events::append` of one event binds the event as single values in place of arrays, so PostgreSQL keeps one plan for it on each connection. With an array of one, the plan made for its values looked cheaper than the generic plan, so PostgreSQL planned the statement again on every append: 0.11 ms of its 0.17 ms. Eight workers append one event at a time 8% faster, with a p50 of 2.13 ms in place of 2.29 ms (`parts` in `outlast-bench` with `STATEMENTS=1`). What an append answers, and what it leaves in the transaction, do not change.
+
 ## [0.6.3] - 2026-12-18
 
 ### Changed

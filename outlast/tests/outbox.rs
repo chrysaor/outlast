@@ -1490,18 +1490,16 @@ async fn a_claim_reaches_the_messages_it_takes_through_an_index_however_many_wai
         .execute(&pool)
         .await
         .unwrap();
-    use sqlx::Row;
-    let plan = sqlx::raw_sql(concat!(
-        "EXPLAIN (GENERIC_PLAN) ",
-        include_str!("../src/sql/outbox_claim.sql")
-    ))
-    .fetch_all(&pool)
-    .await
-    .unwrap()
-    .iter()
-    .map(|row| row.get::<String, _>(0))
-    .collect::<Vec<_>>()
-    .join("\n");
+    let plan = outlast_testkit::generic_plan(
+        &pool,
+        include_str!("../src/sql/outbox_claim.sql"),
+        "gen_random_uuid(), 30, ARRAY['many'], 10",
+    )
+    .await;
+    assert!(
+        plan.contains(" on outlast_outbox"),
+        "the plan reads no table:\n{plan}"
+    );
     assert!(
         !plan.contains("Seq Scan on outlast_outbox"),
         "the claim reads the whole table under a generic plan:\n{plan}"

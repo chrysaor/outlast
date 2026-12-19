@@ -223,7 +223,8 @@ cargo test --locked -p outlast --features failpoints --test saga_failpoints
 | Rust, the tests | 1.100.0 | `rust-toolchain.toml` |
 | sqlx | 0.9.1, with the `postgres` and `runtime-tokio` features | `Cargo.toml` and `Cargo.lock` |
 | tokio | 1.54.1 | `Cargo.lock` |
-| PostgreSQL | 18.7, the image `postgres:18.7-alpine3.24` | `outlast-testkit/src/lib.rs` |
+| PostgreSQL | 18.7, the image `postgres:18.7-alpine3.24`, unless `OUTLAST_POSTGRES` names another tag | `outlast-testkit/src/lib.rs` |
+| PostgreSQL in CI | 15.20, 16.16, 17.12 and 19.0 in the `postgres` job, 18.7 in the `test` job, each image pinned by digest | `.github/workflows/ci.yml` |
 | fail-parallel, only with the feature `failpoints` | 0.6.0 | `Cargo.lock` |
 
-The tests run on no other version of PostgreSQL. The `events` module calls `pg_current_xact_id` and `pg_current_snapshot`, which PostgreSQL has from version 13.
+outlast supports PostgreSQL 15 or newer, the major versions that the PostgreSQL project still supports, and the tests run on no other version. The `events` module calls `pg_current_xact_id` and `pg_current_snapshot`, which PostgreSQL has from version 13, but 13 and 14 are not tested.

@@ -36,8 +36,9 @@ const IN_BLOCK: &str = "SELECT statement_timestamp() <> transaction_timestamp()"
 const UNIQUE_VIOLATION: &str = "23505";
 
 macro_rules! head_of_stream {
-    () => {
-        "SELECT pg_current_xact_id()::text::bigint AS own_transaction, \
+    ($wanted:literal) => {
+        concat!(
+            "SELECT pg_current_xact_id()::text::bigint AS own_transaction, \
                 COALESCE(last.version, 0) AS version, \
                 COALESCE(last.transaction_id, 0) AS transaction, \
                 known.repeated, known.repeated_version, known.used \
@@ -46,27 +47,31 @@ macro_rules! head_of_stream {
                                FILTER (WHERE taken.stream_kind = $1 AND taken.stream_id = $2), 0) \
                         AS repeated_version, \
                       (array_agg(taken.event_id))[1] AS used \
-               FROM unnest($3::uuid[]) AS wanted(id) \
+               FROM ",
+            $wanted,
+            " \
                CROSS JOIN LATERAL (SELECT stream_kind, stream_id, version, event_id FROM outlast_event \
                                    WHERE event_id = wanted.id OFFSET 0) AS taken) AS known \
          LEFT JOIN LATERAL (SELECT version, transaction_id FROM outlast_event \
                              WHERE stream_kind = $1 AND stream_id = $2 \
                              ORDER BY version DESC LIMIT 1) AS last ON true"
+        )
     };
 }
 
 macro_rules! append_at_head {
-    ($conflict:literal) => {
+    ($wanted:literal, $events:literal, $conflict:literal) => {
         concat!(
             "WITH head AS (",
-            head_of_stream!(),
+            head_of_stream!($wanted),
             "), written AS (\
              INSERT INTO outlast_event \
                  (stream_kind, stream_id, transaction_id, version, event_id, event_type, payload, metadata) \
              SELECT $1, $2, GREATEST(head.transaction, head.own_transaction), head.version + e.ordinal, \
                     e.event_id, e.event_type, e.payload, e.metadata \
-             FROM head, unnest($3::uuid[], $4::text[], $5::jsonb[], $6::jsonb[]) \
-                  WITH ORDINALITY AS e(event_id, event_type, payload, metadata, ordinal) \
+             FROM head, ",
+            $events,
+            " AS e(event_id, event_type, payload, metadata, ordinal) \
              WHERE head.used IS NULL AND ($7::bigint IS NULL OR head.version = $7) \
              ORDER BY e.ordinal",
             $conflict,
@@ -76,11 +81,25 @@ macro_rules! append_at_head {
     };
 }
 
-const HEAD: &str = head_of_stream!();
+const HEAD: &str = head_of_stream!("unnest($3::uuid[]) AS wanted(id)");
 
-const APPEND: &str = append_at_head!("");
+const APPEND: &str = append_at_head!(
+    "unnest($3::uuid[]) AS wanted(id)",
+    "unnest($3::uuid[], $4::text[], $5::jsonb[], $6::jsonb[]) WITH ORDINALITY",
+    ""
+);
 
-const APPEND_UNLESS_TAKEN: &str = append_at_head!(" ON CONFLICT DO NOTHING");
+const APPEND_UNLESS_TAKEN: &str = append_at_head!(
+    "unnest($3::uuid[]) AS wanted(id)",
+    "unnest($3::uuid[], $4::text[], $5::jsonb[], $6::jsonb[]) WITH ORDINALITY",
+    " ON CONFLICT DO NOTHING"
+);
+
+const APPEND_ONE: &str = append_at_head!(
+    "(VALUES ($3::uuid)) AS wanted(id)",
+    "(VALUES ($3::uuid, $4::text, $5::jsonb, $6::jsonb, 1::bigint))",
+    " ON CONFLICT DO NOTHING"
+);
 
 const READ_STREAM: &str = "SELECT position, transaction_id, stream_kind, stream_id, version, \
                                   event_id, event_type, payload, metadata, recorded_at \
@@ -338,28 +357,30 @@ async fn append_at(
     expected: Expected,
     events: &[NewEvent],
 ) -> Result<(Head, u64), sqlx::Error> {
-    let ids: Vec<Uuid> = events.iter().map(|event| event.id).collect();
-    let types: Vec<&str> = events
-        .iter()
-        .map(|event| event.event_type.as_str())
-        .collect();
-    let payloads: Vec<&Value> = events.iter().map(|event| &event.payload).collect();
-    let metadata: Vec<&Value> = events.iter().map(|event| &event.metadata).collect();
     let at = match expected {
         Expected::Any => None,
         Expected::NoStream => Some(0),
         Expected::Version(wanted) => Some(i64::try_from(wanted).unwrap_or(-1)),
     };
-    let row = sqlx::query(sql)
-        .bind(&stream.kind)
-        .bind(&stream.id)
-        .bind(ids)
-        .bind(types)
-        .bind(payloads)
-        .bind(metadata)
-        .bind(at)
-        .fetch_one(conn)
-        .await?;
+    let query = sqlx::query(sql).bind(&stream.kind).bind(&stream.id);
+    let query = match events {
+        [event] => query
+            .bind(event.id)
+            .bind(event.event_type.as_str())
+            .bind(&event.payload)
+            .bind(&event.metadata),
+        _ => {
+            let ids: Vec<Uuid> = events.iter().map(|event| event.id).collect();
+            let types: Vec<&str> = events
+                .iter()
+                .map(|event| event.event_type.as_str())
+                .collect();
+            let payloads: Vec<&Value> = events.iter().map(|event| &event.payload).collect();
+            let metadata: Vec<&Value> = events.iter().map(|event| &event.metadata).collect();
+            query.bind(ids).bind(types).bind(payloads).bind(metadata)
+        }
+    };
+    let row = query.bind(at).fetch_one(conn).await?;
     let written: i64 = row.try_get("written")?;
     Ok((head_of(&row)?, u64::try_from(written).unwrap_or(0)))
 }
@@ -420,10 +441,10 @@ pub async fn append(
         return Err(AppendError::EventIdReused(*twice));
     }
     let together = events.len() > 1;
-    let sql = if together {
-        APPEND
-    } else {
-        APPEND_UNLESS_TAKEN
+    let sql = match events.len() {
+        1 => APPEND_ONE,
+        0 => APPEND_UNLESS_TAKEN,
+        _ => APPEND,
     };
     let saved = together && (conn.is_in_transaction() || in_block(conn).await?);
     let mut collided: Option<Seen> = None;

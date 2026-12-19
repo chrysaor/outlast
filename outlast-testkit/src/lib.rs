@@ -10,9 +10,16 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
 const READY: &str = "database system is ready to accept connections";
+const IMAGE: &str =
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
+
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// One PostgreSQL server with the given migrations applied, removed on drop.
+///
+/// The server runs the official `postgres` image at the tag that
+/// `OUTLAST_POSTGRES` names, such as `13.23-alpine3.22`, or at the pinned
+/// PostgreSQL 18.7 when it is not set.
 pub struct Postgres {
     _container: ContainerAsync<GenericImage>,
     url: String,
@@ -33,7 +40,11 @@ impl Postgres {
             command.push("-c".to_owned());
             command.push(format!("{name}={value}"));
         }
-        let container = GenericImage::new("postgres", "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71")
+        let tag = std::env::var("OUTLAST_POSTGRES")
+            .ok()
+            .filter(|tag| !tag.is_empty())
+            .unwrap_or_else(|| IMAGE.to_owned());
+        let container = GenericImage::new("postgres", &tag)
             .with_wait_for(WaitFor::message_on_stderr(READY))
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .with_mapped_port(free_port(), 5432.tcp())

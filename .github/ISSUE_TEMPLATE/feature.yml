@@ -1,0 +1,23 @@
+name: Feature
+description: A problem that outlast could solve.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you need to do, what goes wrong today, and how often it comes back.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What outlast could do, and what it would cost to run or to adopt.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: The workaround, or the tool you would use otherwise.

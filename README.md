@@ -165,9 +165,23 @@ The default features are `outbox`, `inbox`, `deadline`, `saga`, `events` and `pr
 - PostgreSQL 15 or newer. CI runs every test on PostgreSQL 15, 16, 17, 18 and 19.
 - A `tokio` runtime and an `sqlx` `PgPool`.
 
-## Run the example
+## Run the examples
 
-[`examples/trip.rs`](https://github.com/chrysaor/outlast/blob/main/outlast/examples/trip.rs) is a saga with two steps and a compensation. It reserves a seat and charges a card, and releases the seat when the card is declined or does not answer in time. Docker must be running, because the example starts PostgreSQL with Testcontainers. From a checkout of the repository:
+Each part has a quickstart that runs as it is: it creates the tables, writes in a transaction, runs the worker once and prints the result. CI runs each of them as a test, so they stay in step with the API. Docker must be running, because the examples start PostgreSQL with Testcontainers. From a checkout of the repository:
+
+| Part | Command | What it shows |
+| --- | --- | --- |
+| Outbox | `cargo run --example quickstart_outbox` | A charge and its message commit together; the dispatcher sends the message. |
+| Inbox | `cargo run --example quickstart_inbox` | A message received twice changes the balance once. |
+| Deadlines | `cargo run --example quickstart_deadline` | A deadline scheduled in a transaction expires a hold when it is due. |
+| Event store | `cargo run --example quickstart_events` | Events appended to a stream in order, and an append at a stale version refused. |
+| Projections | `cargo run --example quickstart_projection` | A projection keeps the balance of each wallet from its events. |
+| Relay | `cargo run --example quickstart_relay` | Committed events are delivered to a broker in order. |
+| Sagas | `cargo run --example trip` | A saga with two steps and a compensation. |
+
+The quickstart above, with outlast 0.6.3 from crates.io in a new project, took 15 seconds from `cargo run` to the first message sent, the first build of every dependency included, on a laptop with 14 cores whose load was high, with the crates already downloaded.
+
+[`examples/trip.rs`](https://github.com/chrysaor/outlast/blob/main/outlast/examples/trip.rs) is a saga with two steps and a compensation. It reserves a seat and charges a card, and releases the seat when the card is declined or does not answer in time:
 
 ```
 cargo run --example trip

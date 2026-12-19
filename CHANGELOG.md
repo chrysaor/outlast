@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- A quickstart example for each part, `quickstart_outbox`, `quickstart_inbox`, `quickstart_deadline`, `quickstart_events`, `quickstart_projection` and `quickstart_relay`, each run in CI as a test. The READMEs list them.
+
 ### Changed
 
 - The claim of the outbox dispatcher compares `available_at` and `lease_until` with `(SELECT now())` in place of `now()`. PostgreSQL estimated `available_at <= now()` with the time at which it made the generic plan. With `plan_cache_mode = force_generic_plan`, a connection that made its plan while every message waited read the whole table for each claim: 1,024 ms for a claim in an outbox of 1,000,000 messages against 0.45 ms now (`outlast-bench --bin claim`). Under the default `auto` the claim was not slower. The plan now reads the primary key in order whenever it is made.

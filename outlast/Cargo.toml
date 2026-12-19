@@ -78,6 +78,36 @@ name = "first_message"
 required-features = ["outbox"]
 
 [[example]]
+name = "quickstart_outbox"
+test = true
+required-features = ["outbox"]
+
+[[example]]
+name = "quickstart_inbox"
+test = true
+required-features = ["inbox"]
+
+[[example]]
+name = "quickstart_deadline"
+test = true
+required-features = ["deadline"]
+
+[[example]]
+name = "quickstart_events"
+test = true
+required-features = ["events"]
+
+[[example]]
+name = "quickstart_projection"
+test = true
+required-features = ["projection"]
+
+[[example]]
+name = "quickstart_relay"
+test = true
+required-features = ["projection"]
+
+[[example]]
 name = "trip"
 test = true
 required-features = ["saga"]

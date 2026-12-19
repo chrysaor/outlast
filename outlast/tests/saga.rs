@@ -21,7 +21,7 @@ async fn database() -> Postgres {
     migrations.extend_from_slice(outlast::deadline::MIGRATIONS);
     migrations.extend_from_slice(outlast::saga::MIGRATIONS);
     migrations.push(EFFECT);
-    Postgres::start(&migrations).await
+    Postgres::start_with(&migrations, &[("track_commit_timestamp", "on")]).await
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -310,7 +310,7 @@ async fn deadlines(pool: &PgPool) -> Vec<(Uuid, String, Value, i32)> {
 
 async fn seconds_until_due(pool: &PgPool, id: Uuid) -> f64 {
     sqlx::query_scalar(
-        "SELECT EXTRACT(EPOCH FROM due_at - now())::float8 FROM outlast_deadline WHERE id = $1",
+        "SELECT EXTRACT(EPOCH FROM due_at - pg_xact_commit_timestamp(xmin))::float8 FROM outlast_deadline WHERE id = $1",
     )
     .bind(id)
     .fetch_one(pool)

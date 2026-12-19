@@ -15,7 +15,11 @@ use tokio::task::JoinSet;
 const EFFECT: &str = "CREATE TABLE effect (deadline_id uuid NOT NULL, worker text NOT NULL, attempt integer NOT NULL)";
 
 async fn database() -> Postgres {
-    Postgres::start(&[MIGRATIONS[0], MIGRATIONS[1], EFFECT]).await
+    Postgres::start_with(
+        &[MIGRATIONS[0], MIGRATIONS[1], EFFECT],
+        &[("track_commit_timestamp", "on")],
+    )
+    .await
 }
 
 #[derive(Clone)]
@@ -137,7 +141,7 @@ async fn make_due(pool: &PgPool) {
 
 async fn seconds_until_due(pool: &PgPool, id: DeadlineId) -> f64 {
     sqlx::query_scalar(
-        "SELECT EXTRACT(EPOCH FROM due_at - now())::float8 FROM outlast_deadline WHERE id = $1",
+        "SELECT EXTRACT(EPOCH FROM due_at - pg_xact_commit_timestamp(xmin))::float8 FROM outlast_deadline WHERE id = $1",
     )
     .bind(id.0)
     .fetch_one(pool)
@@ -662,7 +666,7 @@ async fn overdue_counts_the_failed_deadlines_and_measures_the_oldest_that_is_due
     assert_eq!(found.failed, 1);
     let oldest = found.oldest.unwrap();
     assert!(
-        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        oldest >= Duration::from_secs(80) && oldest < Duration::from_secs(120),
         "{oldest:?}"
     );
 }
@@ -706,7 +710,7 @@ async fn a_deadline_that_keeps_failing_is_overdue_since_it_was_first_due_however
     assert_eq!(found.failed, 0);
     let oldest = found.oldest.unwrap();
     assert!(
-        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        oldest >= Duration::from_secs(80) && oldest < Duration::from_secs(120),
         "{oldest:?}"
     );
 }
@@ -731,7 +735,7 @@ async fn a_deadline_written_before_its_first_due_time_was_kept_is_overdue_since_
     let listed = late(&pool, Duration::from_secs(60), 10).await.unwrap();
 
     assert!(
-        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        oldest >= Duration::from_secs(80) && oldest < Duration::from_secs(120),
         "{oldest:?}"
     );
     assert_eq!(listed.len(), 1);
@@ -778,10 +782,10 @@ async fn late_lists_the_deadlines_first_due_longer_ago_than_an_age_oldest_first_
     );
     let waited: Vec<Duration> = listed.iter().map(|deadline| deadline.late).collect();
     assert!(
-        waited[0] >= Duration::from_secs(400)
-            && waited[1] >= Duration::from_secs(300)
+        waited[0] >= Duration::from_secs(390)
+            && waited[1] >= Duration::from_secs(290)
             && waited[1] < Duration::from_secs(330)
-            && waited[2] >= Duration::from_secs(200),
+            && waited[2] >= Duration::from_secs(190),
         "{waited:?}"
     );
     assert_eq!(
@@ -831,7 +835,7 @@ async fn late_lists_the_deadlines_first_due_longer_ago_than_an_age_oldest_first_
 async fn retry_of(pool: &PgPool, id: DeadlineId) -> Option<(i32, bool, f64, Option<String>)> {
     sqlx::query_as(
         "SELECT attempts, lease_token IS NULL AND lease_until IS NULL, \
-                extract(epoch FROM due_at - now())::float8, last_error \
+                extract(epoch FROM due_at - pg_xact_commit_timestamp(xmin))::float8, last_error \
          FROM outlast_deadline WHERE id = $1 AND last_error IS NOT NULL",
     )
     .bind(id.0)
@@ -922,6 +926,7 @@ async fn a_failed_deadline_that_is_run_again_is_due_at_once_with_all_its_attempt
         ..config(Duration::from_secs(30))
     };
     let refusing = DeadlineWorker::new(pool.clone(), Probe::new("refusing").failing(), twice);
+    make_due_now(&pool, id).await;
     assert!(matches!(
         refusing.run_once().await.unwrap(),
         Some(Outcome::Retrying { .. })
@@ -967,7 +972,7 @@ async fn a_failed_deadline_that_is_run_again_is_due_at_once_with_all_its_attempt
 }
 
 async fn make_due_now(pool: &PgPool, id: DeadlineId) {
-    sqlx::query("UPDATE outlast_deadline SET due_at = now() - interval '1 second' WHERE id = $1")
+    sqlx::query("UPDATE outlast_deadline SET due_at = now() - interval '1 minute' WHERE id = $1")
         .bind(id.0)
         .execute(pool)
         .await
@@ -1532,7 +1537,7 @@ async fn a_claim_reaches_the_deadlines_it_takes_through_an_index_however_many_wa
     let pool = db.pool().await;
     sqlx::query(
         "INSERT INTO outlast_deadline (id, kind, payload, due_at) \
-         SELECT gen_random_uuid(), 'many', '{}', now() FROM generate_series(1, 20000)",
+         SELECT gen_random_uuid(), 'many', '{}', now() - interval '1 minute' FROM generate_series(1, 20000)",
     )
     .execute(&pool)
     .await

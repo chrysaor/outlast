@@ -46,7 +46,7 @@ When goals conflict, correctness comes first. Among options that are equally saf
 - A change to a guarantee changes its test and its row in `outlast/GUARANTEES.md` together. A new limit goes into `outlast/LIMITS.md`. A change that a user notices adds a line to Unreleased in `CHANGELOG.md`.
 - No comments in code. Public items have doc comments.
 - Code, documents and commit messages are English, in ASCII. The `english` step fails on any other character.
-- `main` takes changes only through a pull request, and the four jobs of CI must pass. Work on a branch, push it and open the pull request.
+- `main` takes changes only through a pull request, and every job of CI must pass: `checks`, `clippy`, `test`, `msrv`, and `postgres` on each PostgreSQL version. Work on a branch, push it and open the pull request.
 - Do not publish a release, push a `v*` tag or run `cargo publish` unless the owner asks for it in the conversation, each time.
 
 ## Code Review Rules

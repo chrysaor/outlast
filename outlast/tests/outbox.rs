@@ -1507,6 +1507,38 @@ async fn a_claim_reaches_the_messages_it_takes_through_an_index_however_many_wai
     );
 }
 
+#[tokio::test]
+async fn a_claim_planned_while_no_message_is_available_still_reaches_them_through_an_index() {
+    let db = database().await;
+    let pool = db.pool().await;
+    sqlx::query(
+        "INSERT INTO outlast_outbox (message_id, key, kind, payload, available_at) \
+         SELECT gen_random_uuid(), 'key-' || n, 'many', '{}', now() + interval '1 hour' \
+         FROM generate_series(1, 20000) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE outlast_outbox")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let plan = outlast_testkit::generic_plan(
+        &pool,
+        include_str!("../src/sql/outbox_claim.sql"),
+        "gen_random_uuid(), 30, ARRAY['many'], 10",
+    )
+    .await;
+    assert!(
+        plan.contains(" on outlast_outbox"),
+        "the plan reads no table:\n{plan}"
+    );
+    assert!(
+        !plan.contains("Seq Scan on outlast_outbox"),
+        "a claim planned while nothing was available reads the whole table:\n{plan}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_send_that_outlasts_the_send_timeout_is_dropped_and_retried_while_the_dispatcher_holds_the_lease()
  {

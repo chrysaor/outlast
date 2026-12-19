@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-19
+
 ### Added
 
 - A quickstart example for each part, `quickstart_outbox`, `quickstart_inbox`, `quickstart_deadline`, `quickstart_events`, `quickstart_projection` and `quickstart_relay`, each run in CI as a test. The READMEs list them.
@@ -14,7 +16,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The claim of the outbox dispatcher compares `available_at` and `lease_until` with `(SELECT now())` in place of `now()`. PostgreSQL estimated `available_at <= now()` with the time at which it made the generic plan. With `plan_cache_mode = force_generic_plan`, a connection that made its plan while every message waited read the whole table for each claim: 1,024 ms for a claim in an outbox of 1,000,000 messages against 0.45 ms now (`outlast-bench --bin claim`). Under the default `auto` the claim was not slower. The plan now reads the primary key in order whenever it is made.
 - outlast supports PostgreSQL 15 or newer, and CI runs every test on PostgreSQL 15, 16, 17, 18 and 19. The documents said that the `events` module needs 13 or newer, and the tests ran on 18.7 only; 13 and 14, which the PostgreSQL project no longer supports, are not tested. The tests of `outlast-testkit` take the tag of the `postgres` image from `OUTLAST_POSTGRES`.
-
 - `events::append` of one event binds the event as single values in place of arrays, so PostgreSQL keeps one plan for it on each connection. With an array of one, the plan made for its values looked cheaper than the generic plan, so PostgreSQL planned the statement again on every append: 0.11 ms of its 0.17 ms. Eight workers append one event at a time 8% faster, with a p50 of 2.13 ms in place of 2.29 ms (`parts` in `outlast-bench` with `STATEMENTS=1`). What an append answers, and what it leaves in the transaction, do not change.
 
 ## [0.6.3] - 2026-12-18
@@ -133,7 +134,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/chrysaor/outlast/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/chrysaor/outlast/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/chrysaor/outlast/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/chrysaor/outlast/compare/v0.6.0...v0.6.1

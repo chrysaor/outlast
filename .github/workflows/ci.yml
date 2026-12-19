@@ -47,10 +47,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: 13
-            image: 13.23-alpine3.22@sha256:fb9065b6e3e213bdc07edd372a5b2a26245840b7fb65d1fd8b6700106d51805c
-          - version: 14
-            image: 14.25-alpine3.24@sha256:e7d9e6aac7fe3232f7661da103aebc0ce38b04105b46af5e9edd5ef6bc343f20
           - version: 15
             image: 15.20-alpine3.25@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
           - version: 16

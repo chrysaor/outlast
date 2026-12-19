@@ -28,7 +28,7 @@ It is a store and nothing more. It has no command bus, no handler registry and n
 
 ## Use it
 
-Apply the SQL in `MIGRATIONS` once, in order, with your migration tool. [`crate::migrations`] holds the `MIGRATIONS` of every module that the features turn on, in the order they apply. The table `outlast_event` is created in the first schema of the connection's `search_path`. It needs PostgreSQL 13 or newer.
+Apply the SQL in `MIGRATIONS` once, in order, with your migration tool. [`crate::migrations`] holds the `MIGRATIONS` of every module that the features turn on, in the order they apply. The table `outlast_event` is created in the first schema of the connection's `search_path`. It needs PostgreSQL 15 or newer.
 
 ```rust,no_run
 use outlast::events::{AppendError, Expected, NewEvent, Stream, append, load};

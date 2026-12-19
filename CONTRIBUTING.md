@@ -2,7 +2,7 @@
 
 ## Run the tests
 
-The integration tests and the example start PostgreSQL 18.7 in a container with Testcontainers, so Docker must be running.
+The integration tests and the example start PostgreSQL 18.7 in a container with Testcontainers, so Docker must be running. Set `OUTLAST_POSTGRES` to another tag of the `postgres` image, such as `15.20-alpine3.25`, to run them on another version, as the `postgres` job of CI does for 15, 16, 17 and 19.
 
 ```
 cargo test --workspace --all-features --all-targets

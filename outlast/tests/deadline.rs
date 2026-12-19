@@ -1515,15 +1515,8 @@ async fn a_batch_whose_deadline_is_locked_for_a_moment_commits_without_running_a
         }
     })
     .await;
-    let seen: Vec<(i32, String, String)> = sqlx::query_as("SELECT pid, state, left(query, 60) FROM pg_stat_activity WHERE backend_type = 'client backend'").fetch_all(&pool).await.unwrap();
-    eprintln!("DEBUG {seen:#?}");
     holder.commit().await.unwrap();
     none_left(&pool).await;
-    eprintln!(
-        "DEBUG batches={:?} alone={}",
-        batcher.batches.lock().unwrap(),
-        batcher.alone.load(Ordering::SeqCst)
-    );
     stop.notify_one();
     within("the worker stops", running).await.unwrap();
 
@@ -1548,28 +1541,18 @@ async fn a_claim_reaches_the_deadlines_it_takes_through_an_index_however_many_wa
         .execute(&pool)
         .await
         .unwrap();
-    let plan = generic_plan(
+    let plan = outlast_testkit::generic_plan(
         &pool,
-        concat!(
-            "EXPLAIN (GENERIC_PLAN) ",
-            include_str!("../src/sql/deadline_claim.sql")
-        ),
+        include_str!("../src/sql/deadline_claim.sql"),
+        "gen_random_uuid(), 30, ARRAY['many'], 10, 1",
     )
     .await;
+    assert!(
+        plan.contains(" on outlast_deadline"),
+        "the plan reads no table:\n{plan}"
+    );
     assert!(
         !plan.contains("Seq Scan on outlast_deadline"),
         "the claim reads the whole table under a generic plan:\n{plan}"
     );
-}
-
-async fn generic_plan(pool: &PgPool, explain: &'static str) -> String {
-    use sqlx::Row;
-    sqlx::raw_sql(explain)
-        .fetch_all(pool)
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| row.get::<String, _>(0))
-        .collect::<Vec<_>>()
-        .join("\n")
 }

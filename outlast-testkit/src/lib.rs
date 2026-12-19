@@ -83,6 +83,44 @@ impl Postgres {
     }
 }
 
+/// The plan that PostgreSQL makes for `sql` when it does not know the
+/// values of its parameters, as `EXPLAIN` prints it, one line of the plan
+/// for each line. `values` holds one value for each parameter of `sql`, in
+/// order, written as SQL; the plan does not depend on them.
+///
+/// It prepares `sql` on one connection with `plan_cache_mode` set to
+/// `force_generic_plan`, which every PostgreSQL from 12 has, where
+/// `EXPLAIN (GENERIC_PLAN)` needs 16.
+pub async fn generic_plan(pool: &PgPool, sql: &str, values: &str) -> String {
+    use sqlx::Row;
+    let mut conn = pool.acquire().await.expect("connection");
+    sqlx::raw_sql("SET plan_cache_mode = force_generic_plan")
+        .execute(&mut *conn)
+        .await
+        .expect("plan_cache_mode is set");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "PREPARE outlast_generic_plan AS {sql}"
+    )))
+    .execute(&mut *conn)
+    .await
+    .expect("the statement prepares");
+    let plan = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN EXECUTE outlast_generic_plan({values})"
+    )))
+    .fetch_all(&mut *conn)
+    .await
+    .expect("the plan is explained")
+    .iter()
+    .map(|row| row.get::<String, _>(0))
+    .collect::<Vec<_>>()
+    .join("\n");
+    sqlx::raw_sql("DEALLOCATE outlast_generic_plan; RESET plan_cache_mode")
+        .execute(&mut *conn)
+        .await
+        .expect("the statement is deallocated");
+    plan
+}
+
 /// Polls `probe` every 20 ms until it returns `Some`, and panics with `what`
 /// after 20 seconds.
 pub async fn eventually<T, F, Fut>(what: &str, mut probe: F) -> T

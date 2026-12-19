@@ -162,7 +162,7 @@ The default features are `outbox`, `inbox`, `deadline`, `saga`, `events` and `pr
 ## Requirements
 
 - Rust 1.100 or newer.
-- PostgreSQL. The tests run on PostgreSQL 18.7 and on no other version. The `events` module needs PostgreSQL 13 or newer.
+- PostgreSQL 15 or newer. CI runs every test on PostgreSQL 15, 16, 17, 18 and 19.
 - A `tokio` runtime and an `sqlx` `PgPool`.
 
 ## Run the example

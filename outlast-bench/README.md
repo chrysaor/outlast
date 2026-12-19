@@ -92,6 +92,24 @@ Run [50222594721](https://github.com/chrysaor/outlast/actions/runs/50222594721) 
 
 Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
 
+## Claim plan
+
+`cargo run --release -p outlast-bench --bin claim` measures the claim of the outbox dispatcher on a connection whose plan was made while every message waited, as when all of them wait for a retry, and on one whose plan was made after they became available. It fills an outbox of 10,000, 100,000 and 1,000,000 messages that become available a few seconds later, analyzes it, prepares the claim and runs it six times on each connection, waits until the messages are available, then times 21 claims of 10 messages on each, each rolled back. It compares the claim before #59, which compared with `now()`, and after it, with `(SELECT now())`, under the default `plan_cache_mode` and under `force_generic_plan`.
+
+Median time of a claim, PostgreSQL 18.7 on an Apple M-series laptop, 2026-12-19:
+
+| Messages | `plan_cache_mode` | Planned while | `now()` | `(SELECT now())` |
+| --- | --- | --- | --- | --- |
+| 10,000 | `auto` | every message waited | 0.55 ms | 0.55 ms |
+| 10,000 | `force_generic_plan` | every message waited | 7.97 ms, Seq Scan | 0.44 ms |
+| 100,000 | `auto` | every message waited | 0.55 ms | 0.53 ms |
+| 100,000 | `force_generic_plan` | every message waited | 93.6 ms, Seq Scan | 0.45 ms |
+| 1,000,000 | `auto` | every message waited | 0.55 ms | 0.59 ms |
+| 1,000,000 | `force_generic_plan` | every message waited | 1,024 ms, Seq Scan | 0.45 ms |
+| any | either | messages available | 0.44 to 0.54 ms | 0.43 to 0.53 ms |
+
+Under the default `auto` the plan of the claim reached the messages through the primary key before and after #59. A database or role that sets `plan_cache_mode = force_generic_plan`, which some teams set to avoid planning each statement, kept before #59 a plan made while every message waited that read the whole outbox for each claim, and the time grew with the outbox. After #59 every case uses the primary key.
+
 ## KurrentDB
 
 `outlast-bench/kurrent` compares the event store of outlast with [KurrentDB](https://www.kurrent.io/) (EventStoreDB), the best player for event stores. It is a crate of its own, outside the workspace, so that the gRPC client of KurrentDB and what it pulls in stay out of the dependencies of the workspace and of `cargo deny`:

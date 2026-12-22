@@ -114,16 +114,16 @@ Fixes go into the newest release. For six months after a new major, the newest r
 
 ## Convenient and light
 
-Each row is something a user feels. The numbers of today were read or counted on 0.6.4, on 2026-12-23, and a row says where nothing was measured. Most of the checks do not exist yet: they are what 1.0 needs.
+Each row is something a user feels. The numbers of today were read or counted on 0.6.4, on 2026-12-23, and a row says where nothing was measured. A check that does not exist yet is what 1.0 needs. These exist: the step `weight`, and the tests of the migrations and of the length of the Example.
 
 | What a user feels | 0.6.4 | For 1.0 | The check |
 | --- | --- | --- | --- |
 | Servers and processes beside your service and PostgreSQL | None | None | The Example of the README runs with a database and nothing else |
-| What the migrations put into your database | 6 tables with their indexes and constraints, in 10 entries. No function, no trigger, no extension | Tables, columns and indexes only | A test fails on an entry that creates a function, a procedure, a trigger or an extension |
+| What the migrations put into your database | 6 tables with their indexes and constraints, in 10 entries. No function, no trigger, no extension | Tables, columns and indexes only, with the sequence of an identity column | `the_migrations_create_only_tables_with_their_columns_and_indexes` in `outlast/tests/documents.rs` fails on anything else in the catalog, such as a function, a procedure, a trigger or an extension |
 | Tools to install before the first message | None: the Example applies the entries itself | None | The job `adoption` |
 | Lines to add to `Cargo.toml` | 3: `outlast`, `sqlx`, `tokio` | 3 | The job `adoption` uses the Install section as it is |
-| Crates that outlast adds to a build that has `sqlx` and `tokio` as the Install section lists them | 12 with every part. 1 with `inbox` alone. 6 with `outbox`, `deadline` or `saga` alone. 12 with `events` or `projection` | 6 with every part, as in the code of 0.7.0, which no longer needs `time`. 1 with `inbox` alone | A step `weight` of `make verify` counts `cargo tree -e normal` of a crate with and without outlast, and fails above the numbers kept in the repository |
-| Code for a first message | 53 lines, the Example of the README | No more | A test counts the lines of `examples/first_message.rs` |
+| Crates that outlast adds to a build that has `sqlx` and `tokio` as the Install section lists them | 12 with every part. 1 with `inbox` alone. 6 with `outbox`, `deadline` or `saga` alone. 12 with `events` or `projection` | 6 with every part, as in the code of 0.7.0, which no longer needs `time`. 1 with `inbox` alone | The step `weight` of `make verify` counts `cargo tree -e normal` for Linux of a crate with and without outlast, for every part and for each alone, and fails above the numbers in `scripts/verify.sh` |
+| Code for a first message | 53 lines, the Example of the README | No more | `the_first_message_example_has_no_more_lines_than_the_roadmap_allows` in `outlast/tests/readme.rs` |
 | Time from `cargo run` to the first message, the first build included | 15 s with 0.6.3, once, by hand, on a laptop ([README](README.md#run-the-examples)) | A number from the CI runner for each release, in [outlast-bench](outlast-bench/README.md). The first runs set the budget | The job `adoption` makes a new crate, takes the Example and the Install section as they are, and fails when no message is printed |
 | Time that outlast adds to a clean build | Not measured | A number from the CI runner for each release | The job `adoption` builds the crate with and without outlast |
 | Settings you must choose before a worker runs | None: each of the 4 configs has a `Default`, and every example runs on it | None | The examples, which CI runs |

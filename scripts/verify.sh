@@ -12,7 +12,8 @@ CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a5
 CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
 SEMVER_CHECKS_VERSION=0.52.0
 FEATURE_SETS=("" outbox inbox deadline saga events projection)
-ALL_STEPS=(fmt clippy test doctest doc deny semver english actionlint gitleaks msrv)
+WEIGHTS=(all:6 outbox:6 inbox:1 deadline:6 saga:6 events:6 projection:6)
+ALL_STEPS=(fmt clippy test doctest doc deny semver weight english actionlint gitleaks msrv)
 
 pull_image() {
   local image=$1 attempt
@@ -100,6 +101,45 @@ step_semver() {
   tool=$cache/semver-checks
   mkdir -p "$tool" && tar -xzf "$archive" -C "$tool" || return
   "$tool/cargo-semver-checks" semver-checks --manifest-path outlast/Cargo.toml --default-features
+}
+
+crates() {
+  printf '[package]\nname = "user"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\n\n[dependencies]\n%s\n' "$2" >"$1/Cargo.toml" &&
+    cp Cargo.lock "$1/Cargo.lock" || return
+  cargo tree --quiet --manifest-path "$1/Cargo.toml" -e normal --target x86_64-unknown-linux-gnu --prefix none --format '{p}' |
+    awk '$1 != "user" && $1 != "outlast" { print $1, $2 }' | sort -u
+}
+
+weigh() {
+  local dir=$1 install others without with added count weight part most over=0
+  install=$(awk '/^## / { found = ($0 == "## Install") } found && /^```$/ { exit } found && / = / { print }' README.md)
+  others=$(grep -v '^outlast = ' <<<"$install")
+  grep -q '^sqlx = ' <<<"$others" && grep -q '^tokio = ' <<<"$others" ||
+    { echo "weight: the Install section of README.md does not list sqlx and tokio" >&2; return 1; }
+  mkdir "$dir/src" && : >"$dir/src/lib.rs" || return
+  without=$(crates "$dir" "$others") || return
+  for weight in "${WEIGHTS[@]}"; do
+    part=${weight%:*} most=${weight#*:}
+    if [ "$part" = all ]; then
+      with=$(crates "$dir" "$others"$'\n'"outlast = { path = \"$root/outlast\" }") || return
+    else
+      with=$(crates "$dir" "$others"$'\n'"outlast = { path = \"$root/outlast\", default-features = false, features = [\"$part\"] }") || return
+    fi
+    added=$(comm -13 <(echo "$without") <(echo "$with"))
+    count=$(grep -c . <<<"$added")
+    echo "weight: $part adds $count crates, at most $most: $(paste -sd, - <<<"$added")"
+    [ "$count" -le "$most" ] || over=1
+  done
+  return "$over"
+}
+
+step_weight() {
+  local dir status
+  dir=$(mktemp -d) || return
+  weigh "$dir"
+  status=$?
+  rm -rf "$dir"
+  return "$status"
 }
 
 step_english() {

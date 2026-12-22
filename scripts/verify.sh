@@ -10,8 +10,9 @@ RUST_IMAGE=rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf324
 CARGO_DENY_VERSION=0.22.2
 CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
 CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+SEMVER_CHECKS_VERSION=0.52.0
 FEATURE_SETS=("" outbox inbox deadline saga events projection)
-ALL_STEPS=(fmt clippy test doctest doc deny english actionlint gitleaks msrv)
+ALL_STEPS=(fmt clippy test doctest doc deny semver english actionlint gitleaks msrv)
 
 pull_image() {
   local image=$1 attempt
@@ -54,6 +55,16 @@ step_doc() {
   RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 }
 
+pinned_tool() {
+  local tool=$1 url=$2 sha256=$3 archive=$4
+  if [ ! -f "$archive" ]; then
+    mkdir -p "$(dirname "$archive")" &&
+      curl -fsSL --retry 3 --retry-all-errors -o "$archive.part" "$url" && mv "$archive.part" "$archive" || return
+  fi
+  echo "$sha256  $archive" | shasum -a 256 -c --quiet - ||
+    { echo "$tool: the archive $(basename "$archive") does not match its pinned SHA-256" >&2; return 1; }
+}
+
 step_deny() {
   local arch sha256 cache archive name
   pull_image "$RUST_IMAGE" || return
@@ -67,15 +78,28 @@ step_deny() {
   name=cargo-deny-$CARGO_DENY_VERSION-$arch-unknown-linux-musl
   archive=$cache/$name.tar.gz
   mkdir -p "$cache/cargo-deny-home" || return
-  if [ ! -f "$archive" ]; then
-    curl -fsSL --retry 3 --retry-all-errors -o "$archive.part" \
-      "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz" && mv "$archive.part" "$archive" || return
-  fi
-  echo "$sha256  $archive" | shasum -a 256 -c --quiet - ||
-    { echo "cargo-deny: the archive of $CARGO_DENY_VERSION for $arch does not match its pinned SHA-256" >&2; return 1; }
+  pinned_tool cargo-deny "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz" "$sha256" "$archive" || return
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo-home \
     -v "$archive:/cargo-deny.tar.gz:ro" -v "$cache/cargo-deny-home:/cargo-home" -v "$root:/repo:ro" -w /repo "$RUST_IMAGE" \
     sh -c 'tar -xzf /cargo-deny.tar.gz -C /tmp --strip-components 1 && /tmp/cargo-deny --locked check'
+}
+
+step_semver() {
+  local host sha256 cache archive tool
+  host=$(rustc -vV | sed -n 's/^host: //p')
+  case $host in
+    aarch64-apple-darwin) sha256=5fcfc7bdf38a7c123c0b423d94300814aefd4169cac330423bebcb5383fe8548 ;;
+    x86_64-apple-darwin) sha256=c0ca4c5696b8ce3ec6ba1342cede0d91af3ef8884e0e0eec01910052a9f239b1 ;;
+    aarch64-unknown-linux-gnu) sha256=86fa1e039a2ae58b440cc13e509c1e0667eee53aa561bb1fc13a0854841c62d4 ;;
+    x86_64-unknown-linux-gnu) sha256=3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b ;;
+    *) echo "verify: no cargo-semver-checks archive is pinned for $host" >&2; return 1 ;;
+  esac
+  cache=${INSTALL_CACHE:-$root/build/install}
+  archive=$cache/cargo-semver-checks-$SEMVER_CHECKS_VERSION-$host.tar.gz
+  pinned_tool cargo-semver-checks "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v$SEMVER_CHECKS_VERSION/cargo-semver-checks-$host.tar.gz" "$sha256" "$archive" || return
+  tool=$cache/semver-checks
+  mkdir -p "$tool" && tar -xzf "$archive" -C "$tool" || return
+  "$tool/cargo-semver-checks" semver-checks --manifest-path outlast/Cargo.toml --default-features
 }
 
 step_english() {

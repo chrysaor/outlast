@@ -250,7 +250,7 @@ cargo test --locked --manifest-path outlast/Cargo.toml --features failpoints --t
 
 | What | Version | Where it is set |
 | --- | --- | --- |
-| Rust, the minimum | 1.100 | `rust-version` in the workspace `Cargo.toml` |
+| Rust, the minimum | 1.94, on which the `msrv` job runs every test | `rust-version` in the workspace `Cargo.toml` |
 | Rust, the tests | 1.100.0 | `rust-toolchain.toml` |
 | sqlx | 0.9.1, with the `postgres` and `runtime-tokio` features | `Cargo.toml` and `Cargo.lock` |
 | tokio | 1.54.1 | `Cargo.lock` |

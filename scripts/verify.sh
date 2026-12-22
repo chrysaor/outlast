@@ -137,7 +137,9 @@ step_msrv() {
   msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
   [ -n "$msrv" ] || { echo "verify: Cargo.toml names no rust-version" >&2; return 1; }
   rustup toolchain install "$msrv" --profile minimal --no-self-update &&
-    cargo "+$msrv" check --locked --workspace --all-features
+    cargo "+$msrv" check --locked --workspace --all-features || return
+  docker_host
+  cargo "+$msrv" test --locked --workspace --all-features --ignore-rust-version
 }
 
 steps=("$@")

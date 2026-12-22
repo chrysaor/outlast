@@ -11,6 +11,17 @@ use sqlx::{PgConnection, PgPool};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
+fn take_one(left: &AtomicUsize) -> bool {
+    let mut seen = left.load(Ordering::SeqCst);
+    while seen > 0 {
+        match left.compare_exchange(seen, seen - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(now) => seen = now,
+        }
+    }
+    false
+}
+
 const EFFECT: &str = "CREATE TABLE effect (deadline_id uuid NOT NULL, worker text NOT NULL, attempt integer NOT NULL)";
 
 async fn database() -> Postgres {
@@ -93,12 +104,7 @@ impl DeadlineHandler for Probe {
         if let Some(release) = &self.release {
             release.notified().await;
         }
-        let panics = self
-            .panics
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
+        let panics = take_one(&self.panics);
         assert!(!panics, "the handler panicked");
         if self.fail {
             return Err("the handler refused".into());
@@ -1116,12 +1122,7 @@ impl DeadlineHandler for Batcher {
             entered.notify_one();
             release.notified().await;
         }
-        let panics = self
-            .batch_panics
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
+        let panics = take_one(&self.batch_panics);
         assert!(!panics, "handle_many panicked");
         for deadline in deadlines {
             Batcher::record(conn, deadline).await?;

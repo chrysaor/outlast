@@ -11,7 +11,7 @@ cargo test --workspace --all-features --all-targets
 cargo test --workspace --all-features --doc
 ```
 
-`make verify` runs every check: formatting, clippy with every warning an error, the tests, the documentation tests, `cargo doc` with warnings as errors, cargo-deny, cargo-semver-checks, the check that text files are ASCII, actionlint, gitleaks and a build on the minimum Rust version. `make verify STEPS="fmt clippy"` runs a subset, and `make` alone lists the steps.
+`make verify` runs every check: formatting, clippy with every warning an error, the tests, the documentation tests, `cargo doc` with warnings as errors, cargo-deny, cargo-semver-checks, the check that text files are ASCII, actionlint, gitleaks and a build and every test on the minimum Rust version. `make verify STEPS="fmt clippy"` runs a subset, and `make` alone lists the steps.
 
 The fault tests stop a process at a named place. They need the `failpoints` feature:
 

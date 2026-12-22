@@ -182,7 +182,7 @@ While you deploy, the workers of two releases run on the same tables. The tests 
 | A message, a deadline or a projection whose lease ended in one release is taken over by the other, and the late worker is fenced. The late work of a deadline and of a projection is rolled back | The lease token, which both releases check | `tests/releases.rs`: `a_message_is_taken_over_and_the_late_dispatcher_is_fenced`, `a_deadline_is_taken_over_and_the_late_worker_is_rolled_back`, `a_projection_is_taken_over_and_the_late_runner_is_rolled_back` |
 | A projection goes on in one release from the position the other left, and applies no event twice | The row in `outlast_projection` | `tests/releases.rs`: `a_projection_goes_on_from_where_the_other_release_left_it` |
 | A saga that one release started takes its next message, drops a repeat and runs its deadline in the other | Both store its deadlines and its inbox records under the same name | `tests/releases.rs`: `a_saga_that_one_release_started_goes_on_in_the_other` |
-| The migrations of the last release are the first ones of this release, with the same SQL | Nothing | `tests/releases.rs`: `the_migrations_of_the_last_release_are_the_first_of_the_current_ones` |
+| The migrations of the last release are the first ones of this release, with the same part, name and SQL | Nothing | `tests/releases.rs`: `the_migrations_of_the_last_release_are_the_first_of_the_current_ones` |
 | Rows written when only the first migration of each part was applied are read and worked on after the others | A later migration only adds | `tests/releases.rs`: `rows_written_before_the_later_migrations_are_read_after_them` |
 
 ## How long rows are kept

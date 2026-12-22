@@ -294,8 +294,9 @@ fn the_migrations_of_the_last_release_are_the_first_of_the_current_ones() {
             current::projection::MIGRATIONS,
         ),
     ] {
-        let current: Vec<&str> = current.iter().map(|migration| migration.sql).collect();
-        assert!(current.starts_with(released), "{released:?}");
+        let current: Vec<_> = current.iter().map(|m| (m.part, m.name, m.sql)).collect();
+        let released: Vec<_> = released.iter().map(|m| (m.part, m.name, m.sql)).collect();
+        assert!(current.starts_with(&released), "{released:?}");
     }
 }
 

@@ -170,6 +170,21 @@ The paths of the tests are relative to the `outlast` directory of the repository
 | A step of the worker loop that panics, while it is made or while it runs, is counted, and the loop calls the step again after the poll interval | `Panics::caught`, and unwinding | `src/worker/run.rs`: `a_step_that_panics_is_counted_and_called_again_after_the_poll_interval` |
 | `Panics::caught` returns a panic as the error `Panicked` with the message of the panic, and every clone of a `Panics` reads the same count | `std::panic::catch_unwind` around each poll of the future | `src/worker/run.rs`: `a_caught_panic_is_an_error_with_its_message_and_every_clone_counts_it` |
 
+## Two releases on one database
+
+While you deploy, the workers of two releases run on the same tables. The tests run the last release on crates.io beside the current code.
+
+| Guarantee | Relies on | Test |
+| --- | --- | --- |
+| Dispatchers of the last release and of this one that share an outbox send each message once and the messages of a key in order, while each send finishes within its lease | Both claim with the same columns and the same lease | `tests/releases.rs`: `dispatchers_of_two_releases_send_each_message_once_and_in_order_per_key` |
+| A publish of one release waits for the open publish of the other on the same key | Both take the same advisory lock for a key | `tests/releases.rs`: `a_publish_waits_for_the_open_publish_of_its_key` |
+| Workers of both releases run each due deadline once, while each run finishes within its lease | The same as for the outbox | `tests/releases.rs`: `workers_of_two_releases_run_each_deadline_once` |
+| A message, a deadline or a projection whose lease ended in one release is taken over by the other, and the late worker is fenced. The late work of a deadline and of a projection is rolled back | The lease token, which both releases check | `tests/releases.rs`: `a_message_is_taken_over_and_the_late_dispatcher_is_fenced`, `a_deadline_is_taken_over_and_the_late_worker_is_rolled_back`, `a_projection_is_taken_over_and_the_late_runner_is_rolled_back` |
+| A projection goes on in one release from the position the other left, and applies no event twice | The row in `outlast_projection` | `tests/releases.rs`: `a_projection_goes_on_from_where_the_other_release_left_it` |
+| A saga that one release started takes its next message, drops a repeat and runs its deadline in the other | Both store its deadlines and its inbox records under the same name | `tests/releases.rs`: `a_saga_that_one_release_started_goes_on_in_the_other` |
+| The migrations of the last release are the first ones of this release, with the same SQL | Nothing | `tests/releases.rs`: `the_migrations_of_the_last_release_are_the_first_of_the_current_ones` |
+| Rows written when only the first migration of each part was applied are read and worked on after the others | A later migration only adds | `tests/releases.rs`: `rows_written_before_the_later_migrations_are_read_after_them` |
+
 ## How long rows are kept
 
 | Table | A row goes when | Until then |
@@ -210,8 +225,8 @@ The tests that name where a process dies are the evidence for "at least once" an
 Docker must be running, because each test starts PostgreSQL with Testcontainers. From the root of the repository:
 
 ```
-cargo test --locked -p outlast --features failpoints --test outbox_failpoints
-cargo test --locked -p outlast --features failpoints --test saga_failpoints
+cargo test --locked --manifest-path outlast/Cargo.toml --features failpoints --test outbox_failpoints
+cargo test --locked --manifest-path outlast/Cargo.toml --features failpoints --test saga_failpoints
 ```
 
 `cargo test --workspace --all-features` runs them with every other test of the workspace.

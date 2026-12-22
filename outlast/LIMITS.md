@@ -129,6 +129,7 @@ These limits and assumptions are read from the source. No test shows them.
 
 - The clock of the database is never moved in a test, forward or back.
 - The tests run every transaction at `READ COMMITTED` but two appends of the events module at `REPEATABLE READ` and one at `SERIALIZABLE`, and on one minor version of each PostgreSQL major version from 15 to 19, and no older one. No test runs against a replica or through a failover.
+- The tests of two releases on one database run the current code beside the last release only, not beside an older one.
 - No test deadlocks two publishers or two steps.
 - No test builds with `panic = "abort"`.
 - No test panics a transport or a handler that holds a lock of its own, or panics in the middle of a statement on the connection of a handler.

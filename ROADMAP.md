@@ -78,7 +78,7 @@ You will read the tables of outlast: for a dashboard, for an alert, for a questi
 
 ### Two releases on one database
 
-Any two releases of one major can run their workers on the same tables at the same time. So can the last release of a major and the first of the next. Before 1.0 a test shows it: the workers of the last release run beside those of the current code.
+Any two releases of one major can run their workers on the same tables at the same time. So can the last release of a major and the first of the next. [GUARANTEES.md](outlast/GUARANTEES.md#two-releases-on-one-database) names the tests, which run the workers of the last release beside those of the current code.
 
 Your own messages need the same care from you. `Transport::kinds`, `DeadlineHandler::kinds`, `Leave` and `Error::UnknownState` are there for it, and [GUARANTEES.md](outlast/GUARANTEES.md) names the test of each.
 
@@ -163,8 +163,6 @@ Each row is done when its check passes in CI.
 | A tool checks semver | A step of `make verify` and a job of CI run `cargo semver-checks` against the last release |
 | Every table is documented, and the documents match the tables | The page of each part has "The table" with the name, the type and the meaning of each column, `outlast_projection` included. A test compares these with the columns that the migrations create. The README names all six tables |
 | The names that outlast stores or sends are written down | One section lists them, and a test pins each. Today tests pin the name of a saga and the part of a stream, not the lock of a key nor the channel. The pages of the inbox and of deadlines say that a consumer or a kind of yours must not begin with `durably-saga:` |
-| Two releases work on one database | A test runs the workers of the last release beside those of the current code on the same tables, for the outbox, the deadlines and a projection. It loses nothing, and repeats and reorders only what GUARANTEES.md allows |
-| Rows of an older release are read | A test applies only the first entry of each part, writes rows, applies the other entries and runs the workers |
 | Every test that a document names exists | A step of `make verify` fails on a name without a test |
 | Each number has its benchmark | Issue 12 is closed, or what is left of it is a line of LIMITS.md |
 | The rules are where a user looks | The Requirements of the README and "Supported versions" of SECURITY.md say what this page says, and link it |

@@ -1476,6 +1476,7 @@ version = "0.6.4"
 dependencies = [
  "fail-parallel",
  "futures-util",
+ "outlast 0.6.4 (registry+https://github.com/rust-lang/crates.io-index)",
  "outlast-testkit",
  "serde",
  "serde_json",
@@ -1486,10 +1487,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "outlast"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a1c870121f467167a509f9990743329d50556139da5e83927b7d4db1322e848"
+dependencies = [
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "outlast-bench"
 version = "0.0.0"
 dependencies = [
- "outlast",
+ "outlast 0.6.4",
  "outlast-testkit",
  "serde_json",
  "sqlx",
@@ -2168,6 +2185,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "thiserror",
+ "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -2236,6 +2254,7 @@ dependencies = [
  "sha2",
  "sqlx-core",
  "thiserror",
+ "time",
  "tracing",
  "uuid",
 ]
@@ -2271,6 +2290,7 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror",
+ "time",
  "tracing",
  "uuid",
  "whoami",
@@ -2296,6 +2316,7 @@ dependencies = [
  "serde",
  "sqlx-core",
  "thiserror",
+ "time",
  "tracing",
  "url",
  "uuid",

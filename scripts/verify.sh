@@ -37,7 +37,7 @@ step_clippy() {
   cargo clippy --locked --workspace --all-targets --all-features -- -D warnings || return
   for features in "${FEATURE_SETS[@]}"; do
     echo "clippy: outlast with features [${features}]"
-    cargo clippy --locked -p outlast --lib --no-default-features ${features:+--features "$features"} -- -D warnings || return
+    cargo clippy --locked --manifest-path outlast/Cargo.toml --lib --no-default-features ${features:+--features "$features"} -- -D warnings || return
   done
 }
 

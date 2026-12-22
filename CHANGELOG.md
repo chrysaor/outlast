@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
 This release has the breaks of the API that 1.0 needs, together. The tables, the SQL of the migrations and the behavior of the workers do not change.
 
 ### Added
@@ -172,7 +174,8 @@ This release has the breaks of the API that 1.0 needs, together. The tables, the
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/chrysaor/outlast/compare/v0.6.4...v0.7.0
 [0.6.4]: https://github.com/chrysaor/outlast/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/chrysaor/outlast/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/chrysaor/outlast/compare/v0.6.1...v0.6.2

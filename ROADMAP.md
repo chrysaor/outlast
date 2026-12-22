@@ -21,7 +21,7 @@ After 1.0 a team upgrades outlast without reading its code. Three rules carry th
 | A minor, such as 0.7.0 | Change a public signature, a default or a requirement, with a line in [CHANGELOG.md](CHANGELOG.md) that says what to change in your code. Add the migration entries that its code needs | Change a migration entry that was released. Need SQL that you run by hand on a table that exists. Lose or misread a row that an earlier release wrote. Weaken a guarantee without its row in [GUARANTEES.md](outlast/GUARANTEES.md), its test and a line in CHANGELOG.md |
 | A patch, such as 0.7.1 | Fix a bug, also where the fix changes what a call answers in the case that was wrong | Change a public signature. Raise the Rust or the PostgreSQL it needs. Add a migration entry |
 
-These rules begin with 0.7.0. The migration entries have not changed since 0.2.0, but 0.6.4, a patch, moved the oldest PostgreSQL that the documents name from 13 to 15. No test runs the code of two releases on one database yet: read CHANGELOG.md before you run two of them side by side.
+These rules begin with 0.7.0. The migration entries have not changed since 0.2.0, but 0.6.4, a patch, moved the oldest PostgreSQL that the documents name from 13 to 15. 0.6.4 and 0.7.0 are the first two releases that a test runs side by side on one database: read CHANGELOG.md before you do it with older ones.
 
 The breaks that 1.0 needs come together, in as few minor releases as possible, starting with 0.7.0. Each has the code before and after in CHANGELOG.md. Release candidates follow, from 1.0.0-rc.1.
 

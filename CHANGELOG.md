@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The page of projections describes `outlast_projection`, and the page of each part gives the type of every column. GUARANTEES.md lists the names that outlast stores and sends. The pages of the inbox and of deadlines say that a name of yours must not begin with `durably-saga:`.
 
+### Changed
+
+- outlast builds with Rust 1.94 or newer, the minimum of sqlx 0.9, in place of 1.100. CI runs every test on 1.94.
+
 ## [0.7.0] - 2026-12-23
 
 This release has the breaks of the API that 1.0 needs, together. The tables, the SQL of the migrations and the behavior of the workers do not change.

@@ -16,7 +16,7 @@ help:
 	@echo "make english              no non-ASCII character in a tracked text file"
 	@echo "make actionlint           lint the GitHub workflows"
 	@echo "make gitleaks             scan the whole git history for secrets"
-	@echo "make msrv                 cargo check with the rust-version of Cargo.toml"
+	@echo "make msrv                 cargo check and every test with the rust-version of Cargo.toml"
 
 verify:
 	scripts/verify.sh $(STEPS)

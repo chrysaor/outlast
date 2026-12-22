@@ -90,9 +90,9 @@ Every row of [GUARANTEES.md](outlast/GUARANTEES.md) holds in every release of a 
 
 ### Rust
 
-outlast asks for no newer Rust than its dependencies do, unless its own code needs one, and then only a release of Rust that has been stable for six months. The minimum rises in a minor or a major release, never in a patch, with a line in CHANGELOG.md. The `msrv` job builds with exactly the minimum.
+outlast asks for no newer Rust than its dependencies do, unless its own code needs one, and then only a release of Rust that has been stable for six months. The minimum rises in a minor or a major release, never in a patch, with a line in CHANGELOG.md. The `msrv` job builds with the minimum and runs every test on it.
 
-Today the minimum is 1.100, the newest release on the day the crate began. sqlx 0.9.1 asks for 1.94, of March 2026. The library compiles on 1.95 with every feature (`cargo check`, 2026-12-23). Its tests have not run there, and 1.94 is not tried yet. Before 1.0 the minimum goes down to the lowest release that builds outlast.
+Today the minimum is 1.94, of March 2026, the release that sqlx 0.9.1 asks for. Up to 0.7.0 it was 1.100, the newest release on the day the crate began.
 
 Where the rule comes from:
 
@@ -150,7 +150,7 @@ Where the best players stand on the first rows, read from their own documents on
 
 On the first row River, Oban, pgmq and Marten are level with outlast: none of them needs a server beside the database. MassTransit and Watermill run in your process too and deliver to a broker, as a dispatcher of outlast delivers to whatever your `Transport` sends to. NServiceBus and Axon are left out, because what they need was not read. The time to a first message was measured against pgmq only, and the two took about the same ([outlast-bench](outlast-bench/README.md#adoption)). This page claims no more than that.
 
-In Rust, none of the three crates that AGENTS.md names is at 1.0: obix is at 0.22.4, eventastic at 0.5.0 and outbox-core at 0.6.0. River has a client for Rust, [riverqueue](https://crates.io/crates/riverqueue) 0.6.0. It asks for Rust 1.95, and the Rust client of pgmq for 1.94, where outlast asks for 1.100 ([crates.io](https://crates.io), 2026-12-23).
+In Rust, none of the three crates that AGENTS.md names is at 1.0: obix is at 0.22.4, eventastic at 0.5.0 and outbox-core at 0.6.0. River has a client for Rust, [riverqueue](https://crates.io/crates/riverqueue) 0.6.0. It asks for Rust 1.95, and the Rust client of pgmq for 1.94, as outlast does after 0.7.0 ([crates.io](https://crates.io), 2026-12-23).
 
 ## Before 1.0
 

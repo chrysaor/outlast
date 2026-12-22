@@ -161,7 +161,7 @@ The default features are `outbox`, `inbox`, `deadline`, `saga`, `events` and `pr
 
 ## Requirements
 
-- Rust 1.100 or newer.
+- Rust 1.94 or newer.
 - PostgreSQL 15 or newer. CI runs every test on PostgreSQL 15, 16, 17, 18 and 19.
 - A `tokio` runtime and an `sqlx` `PgPool`.
 

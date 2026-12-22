@@ -142,7 +142,7 @@ async fn create_tables(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
 }
 ```
 
-The table names are fixed: `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_saga` and `outlast_event`. To put them in another schema, set the `search_path` of the connections that migrate and use them.
+The table names are fixed: `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_saga`, `outlast_event` and `outlast_projection`. To put them in another schema, set the `search_path` of the connections that migrate and use them.
 
 ## Features
 

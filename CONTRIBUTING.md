@@ -1,6 +1,6 @@
 # Contributing
 
-Open an issue with the bug or feature form, and a pull request with its checklist. Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). A vulnerability goes through [SECURITY.md](SECURITY.md), not into an issue.
+Open an issue with the bug or feature form, and a pull request with its checklist. Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md). A vulnerability goes through [SECURITY.md](SECURITY.md), not into an issue. [ROADMAP.md](ROADMAP.md) says what 1.0 needs, and what a release before it may break.
 
 ## Run the tests
 

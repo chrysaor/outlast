@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- [ROADMAP.md](ROADMAP.md): what 1.0 will promise, what it needs first, and what a 0.x release may break. From 0.7.0 on, a patch release changes no public signature, raises no version that outlast needs and adds no migration entry.
+
 ## [0.6.4] - 2026-12-19
 
 ### Added

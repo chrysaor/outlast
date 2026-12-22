@@ -8,7 +8,7 @@ The aim is the one of [AGENTS.md](AGENTS.md#direction). On this road it reads: m
 
 After 1.0 a team upgrades outlast without reading its code. Three rules carry that.
 
-- The Rust API follows semver, and a tool checks it against the last release.
+- The Rust API follows semver. The `semver` step of `make verify` checks it against the last release, and a review looks for what the tool does not see, such as another type of an argument.
 - The tables only grow. What one release wrote, every later release reads, and two releases work on the same tables at the same time.
 - A minor release never asks for something that only shows when your service runs: no newer PostgreSQL, no migration entry for a call you already make, no other default. What it does ask for, such as a newer Rust, fails the build.
 
@@ -160,7 +160,6 @@ Each row is done when its check passes in CI.
 
 | What | Done when |
 | --- | --- |
-| A tool checks semver | A step of `make verify` and a job of CI run `cargo semver-checks` against the last release |
 | Every table is documented, and the documents match the tables | The page of each part has "The table" with the name, the type and the meaning of each column, `outlast_projection` included. A test compares these with the columns that the migrations create. The README names all six tables |
 | The names that outlast stores or sends are written down | One section lists them, and a test pins each. Today tests pin the name of a saga and the part of a stream, not the lock of a key nor the channel. The pages of the inbox and of deadlines say that a consumer or a kind of yours must not begin with `durably-saga:` |
 | Every test that a document names exists | A step of `make verify` fails on a name without a test |

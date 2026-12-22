@@ -27,14 +27,17 @@ pub struct Postgres {
 
 impl Postgres {
     /// Starts a server and applies `migrations` in order.
-    pub async fn start(migrations: &[&'static str]) -> Postgres {
+    pub async fn start(migrations: impl IntoIterator<Item = &'static str>) -> Postgres {
         Postgres::start_with(migrations, &[]).await
     }
 
     /// Starts a server with each `(name, value)` of `settings` given as
     /// `-c name=value` on its command line, and applies `migrations` in
     /// order.
-    pub async fn start_with(migrations: &[&'static str], settings: &[(&str, &str)]) -> Postgres {
+    pub async fn start_with(
+        migrations: impl IntoIterator<Item = &'static str>,
+        settings: &[(&str, &str)],
+    ) -> Postgres {
         let mut command = vec!["postgres".to_owned()];
         for (name, value) in settings {
             command.push("-c".to_owned());
@@ -64,7 +67,7 @@ impl Postgres {
         };
         let pool = db.pool().await;
         for sql in migrations {
-            sqlx::raw_sql(*sql)
+            sqlx::raw_sql(sql)
                 .execute(&pool)
                 .await
                 .expect("migration applies");

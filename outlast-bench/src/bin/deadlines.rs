@@ -88,23 +88,27 @@ impl System {
 
     fn config(self) -> WorkerConfig {
         match self {
-            System::OutlastSlow => WorkerConfig {
-                poll_interval: Duration::from_secs(1),
-                ..WorkerConfig::default()
-            },
-            System::OutlastConcurrent => WorkerConfig {
-                concurrency: EACH_TAKES,
-                ..WorkerConfig::default()
-            },
-            System::OutlastBatch => WorkerConfig {
-                batch: EACH_TAKES,
-                ..WorkerConfig::default()
-            },
-            System::OutlastBatchConcurrent => WorkerConfig {
-                concurrency: 4,
-                batch: EACH_TAKES,
-                ..WorkerConfig::default()
-            },
+            System::OutlastSlow => {
+                let mut changed = WorkerConfig::default();
+                changed.poll_interval = Duration::from_secs(1);
+                changed
+            }
+            System::OutlastConcurrent => {
+                let mut changed = WorkerConfig::default();
+                changed.concurrency = EACH_TAKES;
+                changed
+            }
+            System::OutlastBatch => {
+                let mut changed = WorkerConfig::default();
+                changed.batch = EACH_TAKES as u32;
+                changed
+            }
+            System::OutlastBatchConcurrent => {
+                let mut changed = WorkerConfig::default();
+                changed.concurrency = 4;
+                changed.batch = EACH_TAKES as u32;
+                changed
+            }
             _ => WorkerConfig::default(),
         }
     }
@@ -231,12 +235,12 @@ async fn run(system: System, load: &Load) -> Outcome {
         System::Pgmq | System::PgmqConcurrent => vec![WALLET, PGMQ, "SELECT pgmq.create('bench')"],
         _ => deadline::MIGRATIONS
             .iter()
-            .copied()
-            .chain(std::iter::once(WALLET))
+            .map(|migration| migration.sql)
+            .chain([WALLET])
             .collect(),
     };
     let statements = std::env::var_os("STATEMENTS").is_some();
-    let db = start(&migrations, statements).await;
+    let db = start(migrations, statements).await;
     let probe = db.pool().await;
     if load.waiting > 0 {
         let fill = match system {

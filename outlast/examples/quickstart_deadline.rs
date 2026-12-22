@@ -40,7 +40,7 @@ async fn quickstart(pool: &PgPool) -> Result<String, BoxError> {
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    let db = Postgres::start(&[deadline::MIGRATIONS, &[HOLD]].concat()).await;
+    let db = Postgres::start(deadline::MIGRATIONS.iter().map(|m| m.sql).chain([HOLD])).await;
     println!("hold h1: {}", quickstart(&db.pool().await).await?);
     Ok(())
 }
@@ -51,7 +51,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_due_deadline_expires_the_hold() {
-        let db = Postgres::start(&[deadline::MIGRATIONS, &[HOLD]].concat()).await;
+        let db = Postgres::start(deadline::MIGRATIONS.iter().map(|m| m.sql).chain([HOLD])).await;
         assert_eq!(quickstart(&db.pool().await).await.unwrap(), "expired");
     }
 }

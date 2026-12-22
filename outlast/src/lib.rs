@@ -37,17 +37,42 @@ pub mod relay;
 #[cfg(feature = "saga")]
 pub mod saga;
 
-/// The SQL that creates the tables of every module the features turn on, in
+/// One step of the schema of a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Migration {
+    /// The module it belongs to, such as `outbox`.
+    pub part: &'static str,
+    /// Its name in that module, such as `0001_create_outlast_outbox`. A
+    /// released migration keeps its name and its SQL.
+    pub name: &'static str,
+    /// The SQL to run once.
+    pub sql: &'static str,
+}
+
+impl Migration {
+    #[cfg(any(
+        feature = "outbox",
+        feature = "inbox",
+        feature = "deadline",
+        feature = "events",
+    ))]
+    const fn new(part: &'static str, name: &'static str, sql: &'static str) -> Migration {
+        Migration { part, name, sql }
+    }
+}
+
+/// The migrations that create the tables of every module the features turn on, in
 /// the order outbox, inbox, deadline, saga, events, projection, and in each module oldest
 /// first. It is the concatenation of their `MIGRATIONS`.
 ///
 /// Apply each entry once, in this order. A later release adds new entries to
 /// the end of a module's `MIGRATIONS`, which can put them before the entries
-/// of the modules that follow it here. Record an applied entry by its text,
-/// or by its module and its place in that module, not by its place in this
+/// of the modules that follow it here. Record an applied entry by its
+/// [`Migration::part`] and [`Migration::name`], not by its place in this
 /// list.
-pub fn migrations() -> Vec<&'static str> {
-    let modules: &[&[&'static str]] = &[
+pub fn migrations() -> Vec<Migration> {
+    let modules: &[&[Migration]] = &[
         #[cfg(feature = "outbox")]
         outbox::MIGRATIONS,
         #[cfg(feature = "inbox")]
@@ -68,7 +93,7 @@ pub fn migrations() -> Vec<&'static str> {
 mod tests {
     #[test]
     fn the_migrations_of_the_enabled_modules_come_in_the_order_they_apply() {
-        let in_order: &[&[&str]] = &[
+        let in_order: &[&[crate::Migration]] = &[
             #[cfg(feature = "outbox")]
             crate::outbox::MIGRATIONS,
             #[cfg(feature = "inbox")]
@@ -91,5 +116,17 @@ mod tests {
         }
 
         assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn a_migration_is_named_by_its_part_and_its_file() {
+        for migration in crate::migrations() {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("migrations")
+                .join(migration.part)
+                .join(format!("{}.sql", migration.name));
+
+            assert_eq!(std::fs::read_to_string(file).unwrap(), migration.sql);
+        }
     }
 }

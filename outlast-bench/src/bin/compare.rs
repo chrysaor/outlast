@@ -121,15 +121,12 @@ fn outlast_worker(
     stop: Stop,
     tasks: &mut Vec<tokio::task::JoinHandle<()>>,
 ) {
-    let dispatcher = Dispatcher::new(
-        db_pool.clone(),
-        record,
-        DispatcherConfig {
-            concurrency: EACH_TAKES,
-            poll_interval: system.poll_interval(),
-            ..DispatcherConfig::default()
-        },
-    );
+    let dispatcher = Dispatcher::new(db_pool.clone(), record, {
+        let mut changed = DispatcherConfig::default();
+        changed.concurrency = EACH_TAKES;
+        changed.poll_interval = system.poll_interval();
+        changed
+    });
     if system == System::OutlastNotify {
         let wake = dispatcher.wake();
         let stopping = stop.clone();
@@ -180,12 +177,12 @@ async fn run(system: System, load: &Load) -> Outcome {
         System::Pgmq => vec![WALLET, PGMQ, "SELECT pgmq.create('bench')"],
         _ => outbox::MIGRATIONS
             .iter()
-            .copied()
-            .chain(std::iter::once(WALLET))
+            .map(|migration| migration.sql)
+            .chain([WALLET])
             .collect(),
     };
     let statements = std::env::var_os("STATEMENTS").is_some();
-    let db = start(&migrations, statements).await;
+    let db = start(migrations, statements).await;
     let probe = db.pool().await;
     if statements {
         reset_statements(&probe).await;

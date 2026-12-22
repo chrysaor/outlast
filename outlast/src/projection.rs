@@ -1,6 +1,7 @@
 #![doc = include_str!("../docs/projection.md")]
 #![warn(missing_docs)]
 
+use crate::Migration;
 use std::future::Future;
 use std::time::Duration;
 
@@ -14,8 +15,10 @@ pub use crate::worker::{BoxError, Panicked, Panics};
 /// once, in order, after the `MIGRATIONS` of [`crate::events`], with the
 /// migration tool of the application, or take [`crate::migrations`] for the
 /// SQL of every module the features turn on.
-pub const MIGRATIONS: &[&str] = &[include_str!(
-    "../migrations/projection/0001_create_outlast_projection.sql"
+pub const MIGRATIONS: &[Migration] = &[Migration::new(
+    "projection",
+    "0001_create_outlast_projection",
+    include_str!("../migrations/projection/0001_create_outlast_projection.sql"),
 )];
 
 /// Writes the rows of a read model from the events.
@@ -109,7 +112,18 @@ impl Part {
 }
 
 /// How a [`Runner`] holds its projection and reads.
+///
+/// Start from the default and set the fields that you change, because a
+/// later release can add a field:
+///
+/// ```
+/// use outlast::projection::RunnerConfig;
+///
+/// let mut config = RunnerConfig::default();
+/// config.together = true;
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RunnerConfig {
     /// How long the projection stays with a runner that stopped without a
     /// word. Each applied event and each poll renews it. It must be longer
@@ -140,6 +154,7 @@ impl Default for RunnerConfig {
 
 /// What [`Runner::run_once`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     /// It applied this many events, and the projection is at `position`.
     Applied {
@@ -167,6 +182,7 @@ impl Outcome {
 
 /// Where a projection is and how it does.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Status {
     /// The position of the last event it applied.
     pub position: Position,
@@ -390,14 +406,14 @@ impl<P: Projection> Runner<P> {
     /// those of the streams its part holds.
     pub fn of_part(
         pool: PgPool,
-        name: &str,
+        name: impl Into<String>,
         part: Part,
         projection: P,
         config: RunnerConfig,
     ) -> Self {
         Runner {
             part: Some(part),
-            ..Runner::new(pool, part.name_of(name), projection, config)
+            ..Runner::new(pool, part.name_of(&name.into()), projection, config)
         }
     }
 

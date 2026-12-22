@@ -1,15 +1,16 @@
 #![doc = include_str!("../docs/events.md")]
 #![warn(missing_docs)]
 
+use crate::Migration;
 use std::collections::HashSet;
 use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{Connection, PgConnection, PgExecutor, Row};
-use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// The SQL that creates the table of this module, oldest first. Apply each
@@ -17,8 +18,10 @@ use uuid::Uuid;
 /// [`crate::migrations`] for the SQL of every module the features turn on.
 /// The table is created in the first schema of the connection's
 /// `search_path`.
-pub const MIGRATIONS: &[&str] = &[include_str!(
-    "../migrations/events/0001_create_outlast_event.sql"
+pub const MIGRATIONS: &[Migration] = &[Migration::new(
+    "events",
+    "0001_create_outlast_event",
+    include_str!("../migrations/events/0001_create_outlast_event.sql"),
 )];
 
 const PAGE: u32 = 500;
@@ -102,13 +105,15 @@ const APPEND_ONE: &str = append_at_head!(
 );
 
 const READ_STREAM: &str = "SELECT position, transaction_id, stream_kind, stream_id, version, \
-                                  event_id, event_type, payload, metadata, recorded_at \
+                                  event_id, event_type, payload, metadata, \
+                               (extract(epoch FROM recorded_at) * 1000000)::bigint AS recorded_us \
                            FROM outlast_event \
                            WHERE stream_kind = $1 AND stream_id = $2 AND version > $3 \
                            ORDER BY version LIMIT $4";
 
 const READ_ALL: &str = "SELECT position, transaction_id, stream_kind, stream_id, version, \
-                               event_id, event_type, payload, metadata, recorded_at \
+                               event_id, event_type, payload, metadata, \
+                               (extract(epoch FROM recorded_at) * 1000000)::bigint AS recorded_us \
                         FROM outlast_event \
                         WHERE (transaction_id, position) > ($1, $2) \
                           AND transaction_id < pg_snapshot_xmin(pg_current_snapshot())::text::bigint \
@@ -136,6 +141,7 @@ impl Stream {
 
 /// An event to append.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct NewEvent {
     /// The identity of the event. The store keeps one event for each id,
     /// so the same events appended again are stored once.
@@ -183,6 +189,7 @@ impl NewEvent {
 
 /// An event the store holds.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Recorded {
     /// Where the event is in the order of [`read_all`].
     pub position: Position,
@@ -200,12 +207,28 @@ pub struct Recorded {
     pub metadata: Value,
     /// When the transaction that appended the event began, by the database
     /// clock.
-    pub recorded_at: OffsetDateTime,
+    pub recorded_at: SystemTime,
 }
 
 impl Recorded {
+    /// The event as the store would hand it over, for a test of your
+    /// projection or relay. It has [`Position::START`] and was recorded at
+    /// [`UNIX_EPOCH`]. Set the fields that your test reads.
+    pub fn new(stream: Stream, version: u64, event: NewEvent) -> Recorded {
+        Recorded {
+            position: Position::START,
+            stream,
+            version,
+            id: event.id,
+            event_type: event.event_type,
+            payload: event.payload,
+            metadata: event.metadata,
+            recorded_at: UNIX_EPOCH,
+        }
+    }
+
     /// The payload as a `T`.
-    pub fn payload_as<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+    pub fn payload<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         T::deserialize(&self.payload)
     }
 }
@@ -268,6 +291,7 @@ pub enum Appended {
 
 /// Why an append wrote nothing.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AppendError {
     /// The stream is not where the append expected it. Read the stream
     /// again, decide again and append again.
@@ -524,6 +548,15 @@ async fn in_block(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
         .try_get(0)
 }
 
+fn at(microseconds: i64) -> SystemTime {
+    let distance = Duration::from_micros(microseconds.unsigned_abs());
+    if microseconds < 0 {
+        UNIX_EPOCH - distance
+    } else {
+        UNIX_EPOCH + distance
+    }
+}
+
 fn recorded(row: &PgRow) -> Result<Recorded, sqlx::Error> {
     Ok(Recorded {
         position: Position {
@@ -539,7 +572,7 @@ fn recorded(row: &PgRow) -> Result<Recorded, sqlx::Error> {
         event_type: row.try_get("event_type")?,
         payload: row.try_get("payload")?,
         metadata: row.try_get("metadata")?,
-        recorded_at: row.try_get("recorded_at")?,
+        recorded_at: at(row.try_get("recorded_us")?),
     })
 }
 

@@ -92,7 +92,10 @@ pub fn median(mut values: Vec<f64>) -> (f64, f64, f64) {
     )
 }
 
-pub async fn start(migrations: &[&'static str], statements: bool) -> Postgres {
+pub async fn start(
+    migrations: impl IntoIterator<Item = &'static str>,
+    statements: bool,
+) -> Postgres {
     if !statements {
         return Postgres::start(migrations).await;
     }

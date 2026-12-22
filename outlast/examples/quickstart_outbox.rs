@@ -45,7 +45,7 @@ async fn quickstart(pool: &PgPool) -> Result<Vec<String>, BoxError> {
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    let db = Postgres::start(&[outbox::MIGRATIONS, &[WALLET]].concat()).await;
+    let db = Postgres::start(outbox::MIGRATIONS.iter().map(|m| m.sql).chain([WALLET])).await;
     for line in quickstart(&db.pool().await).await? {
         println!("sent: {line}");
     }
@@ -58,7 +58,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_charge_is_sent_once_it_commits() {
-        let db = Postgres::start(&[outbox::MIGRATIONS, &[WALLET]].concat()).await;
+        let db = Postgres::start(outbox::MIGRATIONS.iter().map(|m| m.sql).chain([WALLET])).await;
         let sent = quickstart(&db.pool().await).await.unwrap();
         assert_eq!(sent, vec!["w1 wallet-charged 300"]);
     }

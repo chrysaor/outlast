@@ -29,7 +29,7 @@ A transactional outbox in PostgreSQL. You publish a message in the transaction t
 
 ## Use it
 
-Apply the SQL in `MIGRATIONS` once, in order, with your migration tool. [`crate::migrations`] holds the `MIGRATIONS` of every module that the features turn on, in the order they apply. The table `outlast_outbox` is created in the first schema of the connection's `search_path`.
+Apply the `sql` of each entry of `MIGRATIONS` once, in order, with your migration tool. [`crate::migrations`] holds the `MIGRATIONS` of every module that the features turn on, in the order they apply. The table `outlast_outbox` is created in the first schema of the connection's `search_path`.
 
 ```rust,no_run
 use std::future::Future;
@@ -71,8 +71,8 @@ On a new database, without a migration tool, the tables can be created like this
 
 ```rust,no_run
 async fn create_tables(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
-    for sql in outlast::migrations() {
-        sqlx::raw_sql(sql).execute(pool).await?;
+    for migration in outlast::migrations() {
+        sqlx::raw_sql(migration.sql).execute(pool).await?;
     }
     Ok(())
 }

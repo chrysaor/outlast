@@ -47,19 +47,14 @@ impl Transport for Wire {
 }
 
 fn dispatcher(pool: PgPool, wire: &Wire) -> Dispatcher<Wire> {
-    Dispatcher::new(
-        pool,
-        wire.clone(),
-        DispatcherConfig {
-            lease: Duration::from_secs(60),
-            poll_interval: Duration::from_millis(20),
-            backoff: Backoff {
-                first: Duration::from_secs(10),
-                max: Duration::from_secs(60),
-            },
-            concurrency: 1,
-        },
-    )
+    Dispatcher::new(pool, wire.clone(), {
+        let mut changed = DispatcherConfig::default();
+        changed.lease = Duration::from_secs(60);
+        changed.poll_interval = Duration::from_millis(20);
+        changed.backoff = Backoff::new(Duration::from_secs(10), Duration::from_secs(60));
+        changed.concurrency = 1;
+        changed
+    })
 }
 
 async fn dies_at(db: &Postgres, wire: &Wire, point: &str) {
@@ -107,7 +102,7 @@ fn charged(attempts: i32, leased: bool) -> Vec<(String, i32, bool)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_whose_dispatcher_dies_at_any_point_of_a_send_is_never_lost_and_is_sent_at_most_twice()
  {
-    let db = Postgres::start(MIGRATIONS).await;
+    let db = Postgres::start(MIGRATIONS.iter().map(|m| m.sql)).await;
     let pool = db.pool().await;
     let points = [
         (BEFORE_CLAIM, charged(0, false), 1),
@@ -136,7 +131,7 @@ async fn a_message_whose_dispatcher_dies_at_any_point_of_a_send_is_never_lost_an
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_whose_dispatcher_dies_around_storing_a_retry_is_never_lost_and_is_sent_once() {
-    let db = Postgres::start(MIGRATIONS).await;
+    let db = Postgres::start(MIGRATIONS.iter().map(|m| m.sql)).await;
     let pool = db.pool().await;
     for (point, leased) in [(BEFORE_RETRY, true), (AFTER_RETRY, false)] {
         let wire = Wire::refusing_once();
@@ -156,7 +151,7 @@ async fn a_message_whose_dispatcher_dies_around_storing_a_retry_is_never_lost_an
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_running_dispatcher_that_panics_outside_its_transport_goes_on_and_the_message_waits_for_its_lease()
  {
-    let db = Postgres::start(MIGRATIONS).await;
+    let db = Postgres::start(MIGRATIONS.iter().map(|m| m.sql)).await;
     let pool = db.pool().await;
     let wire = Wire::default();
     let registry = Arc::new(FailPointRegistry::new());

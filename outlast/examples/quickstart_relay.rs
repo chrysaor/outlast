@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use outlast::BoxError;
 use outlast::events::{self, Expected, NewEvent, Recorded, Stream};
-use outlast::projection;
 use outlast::relay::{Relay, Runner, RunnerConfig, Undelivered};
 use outlast_testkit::Postgres;
 use serde_json::json;
@@ -43,7 +42,7 @@ async fn quickstart(pool: &PgPool) -> Result<Vec<String>, BoxError> {
 }
 
 async fn database() -> Postgres {
-    Postgres::start(&[events::MIGRATIONS, projection::MIGRATIONS].concat()).await
+    Postgres::start(outlast::migrations().iter().map(|m| m.sql)).await
 }
 
 #[tokio::main]

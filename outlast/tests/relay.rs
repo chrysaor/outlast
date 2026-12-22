@@ -20,9 +20,9 @@ async fn database() -> Postgres {
     let migrations: Vec<&'static str> = outlast::events::MIGRATIONS
         .iter()
         .chain(outlast::projection::MIGRATIONS)
-        .copied()
+        .map(|migration| migration.sql)
         .collect();
-    Postgres::start(&migrations).await
+    Postgres::start(migrations).await
 }
 
 async fn read(pool: &PgPool, book: &str, pages: i64) {
@@ -87,11 +87,13 @@ impl Relay for Receiver {
 }
 
 fn config(lease: Duration) -> RunnerConfig {
-    RunnerConfig {
-        lease,
-        poll_interval: Duration::from_millis(20),
-        batch: 10,
-        deliver_within: Duration::from_secs(30),
+    {
+        let mut changed = RunnerConfig::default();
+        changed.lease = lease;
+        changed.poll_interval = Duration::from_millis(20);
+        changed.batch = 10;
+        changed.deliver_within = Duration::from_secs(30);
+        changed
     }
 }
 
@@ -169,15 +171,11 @@ async fn a_delivery_that_does_not_end_in_time_is_dropped_and_tried_again() {
     let events = recorded(&pool).await;
     let receiver = Receiver::default();
     receiver.never_answers.store(true, Ordering::Relaxed);
-    let runner = Runner::new(
-        pool.clone(),
-        "to-the-shelf",
-        receiver.clone(),
-        RunnerConfig {
-            deliver_within: Duration::from_millis(100),
-            ..config(Duration::from_secs(30))
-        },
-    );
+    let runner = Runner::new(pool.clone(), "to-the-shelf", receiver.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.deliver_within = Duration::from_millis(100);
+        changed
+    });
     let started = Instant::now();
 
     let outcome = runner.run_once().await.unwrap();

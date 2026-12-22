@@ -1,6 +1,7 @@
 #![doc = include_str!("../docs/inbox.md")]
 #![warn(missing_docs)]
 
+use crate::Migration;
 use std::time::Duration;
 
 use sqlx::PgExecutor;
@@ -11,9 +12,17 @@ use uuid::Uuid;
 /// [`crate::migrations`] for the SQL of every module the features turn on.
 /// The tables are created in the first schema of the connection's
 /// `search_path`.
-pub const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/inbox/0001_create_outlast_inbox.sql"),
-    include_str!("../migrations/inbox/0002_index_outlast_inbox_received_at.sql"),
+pub const MIGRATIONS: &[Migration] = &[
+    Migration::new(
+        "inbox",
+        "0001_create_outlast_inbox",
+        include_str!("../migrations/inbox/0001_create_outlast_inbox.sql"),
+    ),
+    Migration::new(
+        "inbox",
+        "0002_index_outlast_inbox_received_at",
+        include_str!("../migrations/inbox/0002_index_outlast_inbox_received_at.sql"),
+    ),
 ];
 
 /// Whether a consumer saw a message before.

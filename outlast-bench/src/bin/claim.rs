@@ -69,7 +69,7 @@ async fn scan(conn: &mut PoolConnection<Pg>) -> String {
 
 #[tokio::main]
 async fn main() {
-    let db = start(outlast::outbox::MIGRATIONS, false).await;
+    let db = start(outlast::outbox::MIGRATIONS.iter().map(|m| m.sql), false).await;
     let pool = db.pool().await;
     let cases = [
         ("now()", CLAIM.replace("(SELECT now())", "now()")),

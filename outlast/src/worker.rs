@@ -21,6 +21,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A delay that doubles after each failed attempt, up to a ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Backoff {
     /// The delay after the first failed attempt.
     pub first: Duration,
@@ -29,6 +30,12 @@ pub struct Backoff {
 }
 
 impl Backoff {
+    /// A delay of `first` after the first failed attempt, that doubles up to
+    /// `max`.
+    pub const fn new(first: Duration, max: Duration) -> Backoff {
+        Backoff { first, max }
+    }
+
     /// The delay after failed attempt number `attempt`, counted from 1.
     pub fn delay(&self, attempt: u32) -> Duration {
         let doublings = attempt.saturating_sub(1).min(31);
@@ -44,10 +51,7 @@ mod tests {
 
     #[test]
     fn the_delay_doubles_after_each_attempt_up_to_its_ceiling() {
-        let backoff = Backoff {
-            first: Duration::from_secs(10),
-            max: Duration::from_secs(60),
-        };
+        let backoff = Backoff::new(Duration::from_secs(10), Duration::from_secs(60));
 
         let delays: Vec<u64> = (1..=5).map(|a| backoff.delay(a).as_secs()).collect();
 

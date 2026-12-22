@@ -157,19 +157,16 @@ async fn run(db: &Postgres, mode: Mode, load: &Load, concurrency: usize) -> (f64
     let mut dispatchers = Vec::new();
     let mut listeners = Vec::new();
     for _ in 0..2 {
-        let dispatcher = Dispatcher::new(
-            db.pool().await,
-            record.clone(),
-            DispatcherConfig {
-                concurrency,
-                poll_interval: if mode == Mode::FastPoll {
-                    Duration::from_millis(5)
-                } else {
-                    DispatcherConfig::default().poll_interval
-                },
-                ..DispatcherConfig::default()
-            },
-        );
+        let dispatcher = Dispatcher::new(db.pool().await, record.clone(), {
+            let mut changed = DispatcherConfig::default();
+            changed.concurrency = concurrency;
+            changed.poll_interval = if mode == Mode::FastPoll {
+                Duration::from_millis(5)
+            } else {
+                DispatcherConfig::default().poll_interval
+            };
+            changed
+        });
         if mode == Mode::Library {
             let pool = db.pool().await;
             let wake = dispatcher.wake();
@@ -294,8 +291,8 @@ async fn main() {
             pause: Duration::ZERO,
         },
     ];
-    let plain = Postgres::start(outlast::outbox::MIGRATIONS).await;
-    let triggered = Postgres::start(outlast::outbox::MIGRATIONS).await;
+    let plain = Postgres::start(outlast::outbox::MIGRATIONS.iter().map(|m| m.sql)).await;
+    let triggered = Postgres::start(outlast::outbox::MIGRATIONS.iter().map(|m| m.sql)).await;
     sqlx::raw_sql(NOTIFY_TRIGGER)
         .execute(&triggered.pool().await)
         .await

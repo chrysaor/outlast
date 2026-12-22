@@ -296,16 +296,12 @@ impl Projection for Count {
 }
 
 async fn catch_up(pool: &PgPool, name: &str, together: bool) -> (usize, f64) {
-    let runner = Runner::new(
-        pool.clone(),
-        name,
-        Count(Arc::default()),
-        RunnerConfig {
-            batch: 100,
-            together,
-            ..RunnerConfig::default()
-        },
-    );
+    let runner = Runner::new(pool.clone(), name, Count(Arc::default()), {
+        let mut changed = RunnerConfig::default();
+        changed.batch = 100;
+        changed.together = together;
+        changed
+    });
     let began = Instant::now();
     let mut applied = 0usize;
     while let Some(outlast::projection::Outcome::Applied { events, .. }) =
@@ -363,15 +359,11 @@ async fn catch_up_hand(pool: &PgPool) -> (usize, f64) {
 async fn live(pool: &PgPool, poll: Duration) -> Vec<u64> {
     let seen = Count(Arc::default());
     let name = format!("live-{}", poll.as_millis());
-    let runner = Runner::new(
-        pool.clone(),
-        name.as_str(),
-        seen.clone(),
-        RunnerConfig {
-            poll_interval: poll,
-            ..RunnerConfig::default()
-        },
-    );
+    let runner = Runner::new(pool.clone(), name.as_str(), seen.clone(), {
+        let mut changed = RunnerConfig::default();
+        changed.poll_interval = poll;
+        changed
+    });
     while let Some(outlast::projection::Outcome::Applied { .. }) = runner.run_once().await.unwrap()
     {
     }
@@ -433,7 +425,7 @@ async fn main() {
         "part", "system", "rate", "", "p50", "p95", "p99", "stmts", "commits", "wal B"
     );
 
-    let db = start(&outlast::migrations(), true).await;
+    let db = start(outlast::migrations().iter().map(|m| m.sql), true).await;
     let pool = db.pool().await;
     sqlx::raw_sql(TABLES).execute(&pool).await.unwrap();
 

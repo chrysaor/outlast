@@ -66,7 +66,7 @@ You will read the tables of outlast: for a dashboard, for an alert, for a questi
 | The columns that the page of a part lists under "The table" | Their names and types do not change, not with a new major. Their meanings stay within a major. Columns are added and never dropped. Name the columns you select: `SELECT *` sees the new ones |
 | The rows | You read them. Only the API writes them. A row that you insert, update or delete yourself is outside every guarantee, unless a document gives the statement |
 | The indexes, the names of the constraints, the plan of a query | Private. They change in any release |
-| The names that outlast stores or sends | A new major keeps them: the consumer and the kind `durably-saga:<kind>` of a saga, the advisory lock on `outlast_outbox:` and the key, the channel `outlast_outbox`, the name and the hash of a `Part`, the two numbers of a `Position` |
+| The names that outlast stores or sends | A new major keeps them: the consumer and the kind `durably-saga:<kind>` of a saga, the advisory lock on `outlast_outbox:` and the key, the channel `outlast_outbox`, the name and the hash of a `Part`, the two numbers of a `Position`. [GUARANTEES.md](outlast/GUARANTEES.md#the-names-outlast-stores-and-sends) lists them with their tests |
 
 ### Migrations
 
@@ -160,9 +160,6 @@ Each row is done when its check passes in CI.
 
 | What | Done when |
 | --- | --- |
-| Every table is documented, and the documents match the tables | The page of each part has "The table" with the name, the type and the meaning of each column, `outlast_projection` included. A test compares these with the columns that the migrations create. The README names all six tables |
-| The names that outlast stores or sends are written down | One section lists them, and a test pins each. Today tests pin the name of a saga and the part of a stream, not the lock of a key nor the channel. The pages of the inbox and of deadlines say that a consumer or a kind of yours must not begin with `durably-saga:` |
-| Every test that a document names exists | A step of `make verify` fails on a name without a test |
 | Each number has its benchmark | Issue 12 is closed, or what is left of it is a line of LIMITS.md |
 | The rules are where a user looks | The Requirements of the README and "Supported versions" of SECURITY.md say what this page says, and link it |
 | Every row of [Convenient and light](#convenient-and-light) | Its check passes |

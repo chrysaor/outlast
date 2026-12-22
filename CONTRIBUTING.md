@@ -24,7 +24,7 @@ cargo test --manifest-path outlast/Cargo.toml --features failpoints --test outbo
 ## Rules for code
 
 - No comments in code. Names and tests carry the meaning. Public items have doc comments, because the crate warns on missing docs.
-- Every guarantee in `outlast/GUARANTEES.md` names the test that shows it. A change to a guarantee changes the test and the page together. A new limit goes into `outlast/LIMITS.md`.
+- Every guarantee in `outlast/GUARANTEES.md` names the test that shows it. A change to a guarantee changes the test and the page together. A new limit goes into `outlast/LIMITS.md`. `tests/documents.rs` fails on a guarantee without a test, a test name that does not exist and a column that a page does not list.
 - A migration that was released never changes. A change to a table is a new entry at the end of the `MIGRATIONS` of its module.
 - A change that breaks the public API raises `version` in `outlast/Cargo.toml` to the next minor, 0.8.0 after 0.7.x, in the same pull request, with `cargo update -w` for `Cargo.lock`. The `semver` step compares the API with the last release on crates.io and fails without it. It leaves out what the feature `failpoints` adds. It does not see another type of an argument, nor a change of what a call does, so a review looks for these.
 - Write code, docs and commit messages in English, in ASCII.

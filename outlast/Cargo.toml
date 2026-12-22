@@ -124,5 +124,9 @@ name = "relay"
 required-features = ["projection"]
 
 [[test]]
+name = "documents"
+required-features = ["saga", "projection"]
+
+[[test]]
 name = "releases"
 required-features = ["saga", "projection"]

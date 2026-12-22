@@ -57,3 +57,5 @@ A relay that sends the events of one read at the same time, such as a producer t
 ## Parts
 
 `Runner::of_part` with `projection::Part::every(n)` splits a relay as it splits a projection: every stream belongs to one part, each part has a position and a lease of its own, and the parts deliver at the same time.
+
+A relay keeps its position in [the table of the projections](https://github.com/chrysaor/outlast/blob/main/outlast/docs/projection.md#the-table), under its name.

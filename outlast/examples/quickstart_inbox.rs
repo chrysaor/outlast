@@ -32,7 +32,7 @@ async fn quickstart(pool: &PgPool) -> Result<(Vec<Receipt>, i64), BoxError> {
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    let db = Postgres::start(&[inbox::MIGRATIONS, &[WALLET]].concat()).await;
+    let db = Postgres::start(inbox::MIGRATIONS.iter().map(|m| m.sql).chain([WALLET])).await;
     let (receipts, balance) = quickstart(&db.pool().await).await?;
     println!("receipts: {receipts:?}, balance: {balance}");
     Ok(())
@@ -44,7 +44,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_received_twice_changes_the_balance_once() {
-        let db = Postgres::start(&[inbox::MIGRATIONS, &[WALLET]].concat()).await;
+        let db = Postgres::start(inbox::MIGRATIONS.iter().map(|m| m.sql).chain([WALLET])).await;
         let (receipts, balance) = quickstart(&db.pool().await).await.unwrap();
         assert_eq!(receipts, vec![Receipt::First, Receipt::AlreadyProcessed]);
         assert_eq!(balance, 300);

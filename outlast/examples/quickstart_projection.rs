@@ -1,6 +1,6 @@
 use outlast::BoxError;
 use outlast::events::{self, Expected, NewEvent, Recorded, Stream};
-use outlast::projection::{self, Projection, Runner, RunnerConfig};
+use outlast::projection::{Projection, Runner, RunnerConfig};
 use outlast_testkit::Postgres;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
@@ -47,7 +47,7 @@ async fn quickstart(pool: &PgPool) -> Result<i64, BoxError> {
 }
 
 async fn database() -> Postgres {
-    Postgres::start(&[events::MIGRATIONS, projection::MIGRATIONS, &[BALANCE]].concat()).await
+    Postgres::start(outlast::migrations().iter().map(|m| m.sql).chain([BALANCE])).await
 }
 
 #[tokio::main]

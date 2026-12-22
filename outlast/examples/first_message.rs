@@ -31,8 +31,8 @@ async fn charge(pool: &PgPool, wallet: &str, amount: i64) -> Result<(), sqlx::Er
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
-    for sql in outlast::migrations() {
-        sqlx::raw_sql(sql).execute(&pool).await?;
+    for migration in outlast::migrations() {
+        sqlx::raw_sql(migration.sql).execute(&pool).await?;
     }
     sqlx::raw_sql(
         "CREATE TABLE wallet (id text PRIMARY KEY, balance bigint NOT NULL);

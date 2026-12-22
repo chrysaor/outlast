@@ -78,8 +78,11 @@ async fn publish(pool: &PgPool, payload: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_receiver_that_records_message_ids_applies_a_key_once_and_in_order_when_a_timed_out_send_lands_late()
  {
-    let migrations = [outbox::MIGRATIONS, inbox::MIGRATIONS].concat();
-    let db = Postgres::start(&migrations).await;
+    let migrations = [outbox::MIGRATIONS, inbox::MIGRATIONS]
+        .concat()
+        .into_iter()
+        .map(|m| m.sql);
+    let db = Postgres::start(migrations).await;
     let pool = db.pool().await;
     sqlx::query("CREATE TABLE applied (n bigserial PRIMARY KEY, payload text NOT NULL)")
         .execute(&pool)
@@ -92,20 +95,15 @@ async fn a_receiver_that_records_message_ids_applies_a_key_once_and_in_order_whe
         .await
         .unwrap();
     let receiver = Receiver::new(pool.clone());
-    let dispatcher = Dispatcher::new(
-        db.pool().await,
-        receiver.clone(),
-        DispatcherConfig {
-            lease: Duration::from_secs(30),
-            poll_interval: Duration::from_millis(20),
-            backoff: Backoff {
-                first: Duration::from_millis(10),
-                max: Duration::from_millis(10),
-            },
-            concurrency: 2,
-        },
-    )
-    .with_send_timeout(Duration::from_millis(100));
+    let dispatcher = Dispatcher::new(db.pool().await, receiver.clone(), {
+        let mut changed = DispatcherConfig::default();
+        changed.lease = Duration::from_secs(30);
+        changed.poll_interval = Duration::from_millis(20);
+        changed.backoff = Backoff::new(Duration::from_millis(10), Duration::from_millis(10));
+        changed.concurrency = 2;
+        changed.send_within = Some(Duration::from_millis(100));
+        changed
+    });
     let (stop, stopped) = oneshot::channel::<()>();
     let running = tokio::spawn(async move {
         dispatcher

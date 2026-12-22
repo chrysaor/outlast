@@ -8,7 +8,7 @@ use uuid::Uuid;
 const HANDLED: &str = "CREATE TABLE handled (message_id uuid NOT NULL)";
 
 async fn database() -> Postgres {
-    Postgres::start(&[MIGRATIONS[0], HANDLED]).await
+    Postgres::start([MIGRATIONS[0].sql, HANDLED]).await
 }
 
 async fn handle_once(pool: &PgPool, message_id: Uuid) -> Receipt {
@@ -138,7 +138,7 @@ async fn a_repeat_that_arrives_while_the_first_is_handled_takes_over_when_the_fi
 const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 async fn schema() -> Postgres {
-    Postgres::start(MIGRATIONS).await
+    Postgres::start(MIGRATIONS.iter().map(|m| m.sql)).await
 }
 
 async fn received(pool: &PgPool, consumer: &str, days_ago: i32) -> Uuid {

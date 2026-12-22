@@ -31,6 +31,25 @@ impl Panics {
     /// of the process, such as a lock it held, is left as the panic left it.
     /// A process built with `panic = "abort"` ends at the panic, and nothing
     /// is caught.
+    ///
+    /// The `run` of each worker of this crate does this for itself. Use it
+    /// to keep a loop of your own alive, one that calls `run_once` or does
+    /// other work, and to count its panics in the same metric:
+    ///
+    /// ```
+    /// use outlast::outbox::Panics;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let panics = Panics::default();
+    ///
+    /// let step = panics.caught(async { panic!("a bad row") }).await;
+    ///
+    /// let error = step.map(|()| "done").unwrap_err();
+    /// assert_eq!(error.to_string(), "panicked: a bad row");
+    /// assert_eq!(panics.count(), 1);
+    /// # }
+    /// ```
     pub async fn caught<F: Future>(&self, future: F) -> Result<F::Output, Panicked> {
         let mut future = pin!(future);
         let outcome = poll_fn(|context| {

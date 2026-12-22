@@ -254,7 +254,7 @@ async fn main() {
         "{:<13} {:<10} {:>9} {:<9} {:>8} {:>8} {:>8}",
         "part", "system", "rate", "", "p50", "p95", "p99"
     );
-    let db = start(&outlast::migrations(), true).await;
+    let db = start(outlast::migrations().iter().map(|m| m.sql), true).await;
     let pool = db.pool().await;
     sqlx::raw_sql("CREATE TABLE ledger (n bigserial PRIMARY KEY, amount bigint NOT NULL)")
         .execute(&pool)

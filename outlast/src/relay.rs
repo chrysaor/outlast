@@ -32,6 +32,7 @@ pub trait Relay: Send + Sync {
 
 /// A delivery that did not reach every event of a read.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Undelivered {
     /// How many events of the read, counted from the first, the receiver
     /// has.
@@ -60,7 +61,18 @@ impl Undelivered {
 }
 
 /// How a [`Runner`] holds its relay, reads and delivers.
+///
+/// Start from the default and set the fields that you change, because a
+/// later release can add a field:
+///
+/// ```
+/// use outlast::relay::RunnerConfig;
+///
+/// let mut config = RunnerConfig::default();
+/// config.batch = 500;
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RunnerConfig {
     /// How long the relay stays with a runner that stopped without a word.
     /// Each move of the position and each poll renews it. Keep it longer
@@ -117,10 +129,16 @@ impl<R: Relay> Runner<R> {
     /// A runner of one part of the relay `name` on `pool`. It keeps its
     /// position under [`Part::name_of`], reads every event and delivers
     /// those of the streams its part holds.
-    pub fn of_part(pool: PgPool, name: &str, part: Part, relay: R, config: RunnerConfig) -> Self {
+    pub fn of_part(
+        pool: PgPool,
+        name: impl Into<String>,
+        part: Part,
+        relay: R,
+        config: RunnerConfig,
+    ) -> Self {
         Runner {
             part: Some(part),
-            ..Runner::new(pool, part.name_of(name), relay, config)
+            ..Runner::new(pool, part.name_of(&name.into()), relay, config)
         }
     }
 

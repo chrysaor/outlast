@@ -16,7 +16,7 @@ Drops messages that a consumer already handled. You call `receive` in the transa
 
 ## Use it
 
-Apply the SQL in `MIGRATIONS` once, in order, with your migration tool. [`crate::migrations`] holds the `MIGRATIONS` of every module that the features turn on, in the order they apply. The table `outlast_inbox` is created in the first schema of the connection's `search_path`.
+Apply the `sql` of each entry of `MIGRATIONS` once, in order, with your migration tool. [`crate::migrations`] holds the `MIGRATIONS` of every module that the features turn on, in the order they apply. The table `outlast_inbox` is created in the first schema of the connection's `search_path`.
 
 ```rust,no_run
 use outlast::inbox::{Receipt, receive};

@@ -28,7 +28,7 @@ async fn quickstart(pool: &PgPool) -> Result<(Vec<String>, AppendError), BoxErro
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    let db = Postgres::start(events::MIGRATIONS).await;
+    let db = Postgres::start(events::MIGRATIONS.iter().map(|m| m.sql)).await;
     let (history, conflict) = quickstart(&db.pool().await).await?;
     for line in history {
         println!("event: {line}");
@@ -43,7 +43,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_stream_keeps_its_order_and_refuses_a_stale_append() {
-        let db = Postgres::start(events::MIGRATIONS).await;
+        let db = Postgres::start(events::MIGRATIONS.iter().map(|m| m.sql)).await;
         let (history, conflict) = quickstart(&db.pool().await).await.unwrap();
         assert_eq!(
             history,

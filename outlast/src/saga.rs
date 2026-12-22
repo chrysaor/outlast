@@ -1,6 +1,7 @@
 #![doc = include_str!("../docs/saga.md")]
 #![warn(missing_docs)]
 
+use crate::Migration;
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
@@ -22,9 +23,17 @@ use uuid::Uuid;
 /// them in that order.
 /// The table is created in the first schema of the connection's
 /// `search_path`.
-pub const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/saga/0001_create_outlast_saga.sql"),
-    include_str!("../migrations/saga/0002_index_outlast_saga_ended_at.sql"),
+pub const MIGRATIONS: &[Migration] = &[
+    Migration::new(
+        "saga",
+        "0001_create_outlast_saga",
+        include_str!("../migrations/saga/0001_create_outlast_saga.sql"),
+    ),
+    Migration::new(
+        "saga",
+        "0002_index_outlast_saga_ended_at",
+        include_str!("../migrations/saga/0002_index_outlast_saga_ended_at.sql"),
+    ),
 ];
 
 /// The places where a test can stop a step of a saga, compiled only with the
@@ -220,6 +229,7 @@ pub enum Delivery {
 /// Why a step failed. The caller rolls its transaction back, so the step
 /// leaves nothing, and the message can be delivered again.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// A query failed.
     Database(sqlx::Error),

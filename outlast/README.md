@@ -92,8 +92,8 @@ async fn charge(pool: &PgPool, wallet: &str, amount: i64) -> Result<(), sqlx::Er
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = PgPool::connect(&std::env::var("DATABASE_URL")?).await?;
-    for sql in outlast::migrations() {
-        sqlx::raw_sql(sql).execute(&pool).await?;
+    for migration in outlast::migrations() {
+        sqlx::raw_sql(migration.sql).execute(&pool).await?;
     }
     sqlx::raw_sql(
         "CREATE TABLE wallet (id text PRIMARY KEY, balance bigint NOT NULL);
@@ -129,14 +129,14 @@ The message is sent at least once, so the receiver must drop a repeat by `Messag
 
 ## Migrations
 
-outlast does not create its tables by itself. `outlast::migrations()` returns the SQL of every part that the features turn on, in the order it applies: outbox, inbox, deadline, saga, events, projection. Each part also has its own list, such as `outlast::outbox::MIGRATIONS`.
+outlast does not create its tables by itself. `outlast::migrations()` returns the migrations of every part that the features turn on, in the order it applies: outbox, inbox, deadline, saga, events, projection. Each part also has its own list, such as `outlast::outbox::MIGRATIONS`.
 
-Apply each entry once, in order, with your migration tool. A later release adds new entries to the end of a part's list, so record an applied entry by its text, or by its part and its place in that part, not by its place in the whole list. On a new database, without a migration tool:
+Apply each entry once, in order, with your migration tool. A later release adds new entries to the end of a part's list, so record an applied entry by its `part` and its `name`, not by its place in the whole list. A released entry keeps both, and its SQL. On a new database, without a migration tool:
 
 ```rust
 async fn create_tables(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
-    for sql in outlast::migrations() {
-        sqlx::raw_sql(sql).execute(pool).await?;
+    for migration in outlast::migrations() {
+        sqlx::raw_sql(migration.sql).execute(pool).await?;
     }
     Ok(())
 }
@@ -155,7 +155,7 @@ The table names are fixed: `outlast_outbox`, `outlast_inbox`, `outlast_deadline`
 | `events` | `outlast::events` | Appends events to streams in your transaction, at the version you expect, and reads every event in one order that never skips one |
 | `projection` | `outlast::projection` | Follows every event for a named read model: the position commits with the rows, one runner at a time holds it by a lease, and `status` tells how far it is behind. Turns on `events` |
 | `projection` | `outlast::relay` | Follows every event for a named relay and delivers each read to something outside the database, at least once, without a connection of the pool while it delivers |
-| `failpoints` | | Stops a dispatcher or a saga step at a named place, for fault tests. Off by default. Brings the `fail-parallel` crate |
+| `failpoints` | | Stops a dispatcher or a saga step at a named place, for fault tests. Off by default. Brings the `fail-parallel` crate, and what this feature adds to the API can change in any release |
 
 The default features are `outbox`, `inbox`, `deadline`, `saga`, `events` and `projection`.
 

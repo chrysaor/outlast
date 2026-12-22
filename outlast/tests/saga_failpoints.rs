@@ -14,12 +14,28 @@ const EFFECT: &str = "CREATE TABLE effect (seq bigint GENERATED ALWAYS AS IDENTI
 
 async fn database() -> Postgres {
     let mut migrations = Vec::new();
-    migrations.extend_from_slice(outlast::outbox::MIGRATIONS);
-    migrations.extend_from_slice(outlast::inbox::MIGRATIONS);
-    migrations.extend_from_slice(outlast::deadline::MIGRATIONS);
-    migrations.extend_from_slice(outlast::saga::MIGRATIONS);
+    migrations.extend(
+        outlast::outbox::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
+    migrations.extend(
+        outlast::inbox::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
+    migrations.extend(
+        outlast::deadline::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
+    migrations.extend(
+        outlast::saga::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
     migrations.push(EFFECT);
-    Postgres::start(&migrations).await
+    Postgres::start(migrations).await
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -135,21 +151,16 @@ async fn dies_delivering(db: &Postgres, point: &str, message_id: Uuid, note: &No
 }
 
 fn worker(pool: PgPool, saga: Counter) -> DeadlineWorker<Timeouts<Counter>> {
-    DeadlineWorker::new(
-        pool,
-        Timeouts::new(saga),
-        WorkerConfig {
-            lease: Duration::from_secs(30),
-            poll_interval: Duration::from_millis(20),
-            max_attempts: 4,
-            backoff: Backoff {
-                first: Duration::from_secs(10),
-                max: Duration::from_secs(60),
-            },
-            concurrency: 1,
-            batch: 1,
-        },
-    )
+    DeadlineWorker::new(pool, Timeouts::new(saga), {
+        let mut changed = WorkerConfig::default();
+        changed.lease = Duration::from_secs(30);
+        changed.poll_interval = Duration::from_millis(20);
+        changed.max_attempts = 4;
+        changed.backoff = Backoff::new(Duration::from_secs(10), Duration::from_secs(60));
+        changed.concurrency = 1;
+        changed.batch = 1;
+        changed
+    })
 }
 
 async fn the_deadline_is_due_and_free(pool: &PgPool) {

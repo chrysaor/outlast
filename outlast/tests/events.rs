@@ -14,7 +14,7 @@ struct PagesRead {
 }
 
 async fn database() -> Postgres {
-    Postgres::start(MIGRATIONS).await
+    Postgres::start(MIGRATIONS.iter().map(|m| m.sql)).await
 }
 
 fn book(id: &str) -> Stream {
@@ -44,7 +44,7 @@ async fn everything(pool: &PgPool) -> Vec<Recorded> {
 fn total(events: &[Recorded]) -> Vec<u32> {
     events
         .iter()
-        .map(|event| event.payload_as::<PagesRead>().unwrap().pages)
+        .map(|event| event.payload::<PagesRead>().unwrap().pages)
         .collect()
 }
 
@@ -471,7 +471,7 @@ async fn a_state_is_folded_from_the_events_of_its_stream() {
 
     let mut conn = pool.acquire().await.unwrap();
     let (read, version) = load(&mut conn, &stream, 0u32, |read, event| {
-        read + event.payload_as::<PagesRead>().unwrap().pages
+        read + event.payload::<PagesRead>().unwrap().pages
     })
     .await
     .unwrap();
@@ -497,7 +497,7 @@ async fn an_event_keeps_its_id_its_metadata_and_the_time_of_the_database() {
     append(&mut tx, &stream, Expected::NoStream, &[event, pages(20)])
         .await
         .unwrap();
-    let began: time::OffsetDateTime = sqlx::query_scalar("SELECT now()")
+    let began: i64 = sqlx::query_scalar("SELECT (extract(epoch FROM now()) * 1000000)::bigint")
         .fetch_one(&mut *tx)
         .await
         .unwrap();
@@ -507,8 +507,8 @@ async fn an_event_keeps_its_id_its_metadata_and_the_time_of_the_database() {
     assert_eq!(stored[0].id, id);
     assert_eq!(stored[0].metadata["reader"], "ana");
     assert_eq!(stored[1].metadata, serde_json::json!({}));
-    assert_eq!(stored[0].recorded_at, began);
-    assert_eq!(stored[1].recorded_at, began);
+    assert_eq!(since(stored[0].recorded_at), began);
+    assert_eq!(since(stored[1].recorded_at), began);
     assert_eq!(
         Position::from_parts(stored[1].position.parts()),
         stored[1].position
@@ -1335,4 +1335,42 @@ async fn many_writers_in_many_processes_leave_one_stream_whole_and_read_all_pass
         seen_while_writing.as_slice(),
         &all[..seen_while_writing.len()]
     );
+}
+
+fn since(recorded_at: std::time::SystemTime) -> i64 {
+    let elapsed = recorded_at.duration_since(std::time::UNIX_EPOCH).unwrap();
+    i64::try_from(elapsed.as_micros()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_recorded_before_1970_keeps_its_time() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let stream = Stream::new("book", "old");
+    let mut conn = pool.acquire().await.unwrap();
+    append(&mut conn, &stream, Expected::Any, &[pages(1)])
+        .await
+        .unwrap();
+    sqlx::query("UPDATE outlast_event SET recorded_at = '1969-12-31 23:59:58.999999+00'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let stored = read_stream(&pool, &stream, 0, 1).await.unwrap();
+
+    assert_eq!(
+        stored[0].recorded_at,
+        std::time::UNIX_EPOCH - Duration::from_micros(1_000_001)
+    );
+}
+
+#[test]
+fn an_event_for_a_test_of_a_projection_needs_no_database() {
+    let event = pages(7);
+    let id = event.id;
+
+    let recorded = Recorded::new(Stream::new("book", "dune"), 3, event);
+
+    assert_eq!((recorded.id, recorded.version), (id, 3));
+    assert_eq!(recorded.payload::<PagesRead>().unwrap().pages, 7);
 }

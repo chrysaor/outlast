@@ -3,9 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use outlast::deadline::{
-    Backoff, BoxError, Deadline, DeadlineHandler, DeadlineId, DeadlineWorker, FailedDeadline,
-    LateDeadline, Leave, MIGRATIONS, Outcome, Overdue, WorkerConfig, cancel, failed, late, overdue,
-    run_again, schedule,
+    Backoff, BoxError, Deadline, DeadlineHandler, DeadlineId, DeadlineWorker, Leave, MIGRATIONS,
+    Outcome, WorkerConfig, cancel, failed, late, overdue, run_again, schedule,
 };
 use outlast_testkit::{Postgres, eventually, within};
 use sqlx::{PgConnection, PgPool};
@@ -16,7 +15,7 @@ const EFFECT: &str = "CREATE TABLE effect (deadline_id uuid NOT NULL, worker tex
 
 async fn database() -> Postgres {
     Postgres::start_with(
-        &[MIGRATIONS[0], MIGRATIONS[1], EFFECT],
+        MIGRATIONS.iter().map(|m| m.sql).chain([EFFECT]),
         &[("track_commit_timestamp", "on")],
     )
     .await
@@ -112,16 +111,15 @@ impl DeadlineHandler for Probe {
 }
 
 fn config(lease: Duration) -> WorkerConfig {
-    WorkerConfig {
-        lease,
-        poll_interval: Duration::from_millis(20),
-        max_attempts: 4,
-        backoff: Backoff {
-            first: Duration::from_secs(10),
-            max: Duration::from_secs(60),
-        },
-        concurrency: 1,
-        batch: 1,
+    {
+        let mut changed = WorkerConfig::default();
+        changed.lease = lease;
+        changed.poll_interval = Duration::from_millis(20);
+        changed.max_attempts = 4;
+        changed.backoff = Backoff::new(Duration::from_secs(10), Duration::from_secs(60));
+        changed.concurrency = 1;
+        changed.batch = 1;
+        changed
     }
 }
 
@@ -467,16 +465,14 @@ async fn a_failing_deadline_is_retried_with_growing_delays_across_restarts_until
     assert_eq!(last, Some(Outcome::Failed(id)));
     assert_eq!(after_failing, None);
     assert_eq!(*probe.attempts.lock().unwrap(), vec![1, 2, 3, 4]);
-    assert_eq!(
-        failed(&pool).await.unwrap(),
-        vec![FailedDeadline {
-            id,
-            kind: "reminder".to_owned(),
-            payload: serde_json::json!("pay"),
-            attempts: 4,
-            last_error: Some("the handler refused".to_owned()),
-        }]
-    );
+    let listed = failed(&pool, 100).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id);
+    assert_eq!(listed[0].kind, "reminder");
+    assert_eq!(listed[0].payload, serde_json::json!("pay"));
+    assert_eq!(listed[0].attempts, 4);
+    assert_eq!(listed[0].last_error.as_deref(), Some("the handler refused"));
+    assert!(failed(&pool, 0).await.unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -488,9 +484,10 @@ async fn a_deadline_whose_last_attempt_died_is_failed_without_running_again() {
         .unwrap();
     make_due(&pool).await;
     let lease = Duration::from_millis(300);
-    let short = WorkerConfig {
-        max_attempts: 1,
-        ..config(lease)
+    let short = {
+        let mut changed = config(lease);
+        changed.max_attempts = 1;
+        changed
     };
     let never = Arc::new(Notify::new());
     let dying = Probe::new("dying").held_until(&never);
@@ -507,7 +504,7 @@ async fn a_deadline_whose_last_attempt_died_is_failed_without_running_again() {
 
     assert_eq!(outcome, Outcome::Failed(id));
     assert_eq!(heir.calls.load(Ordering::SeqCst), 0);
-    let failed = failed(&pool).await.unwrap();
+    let failed = failed(&pool, 100).await.unwrap();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].attempts, 1);
     assert_eq!(
@@ -623,7 +620,7 @@ async fn a_deadline_its_handler_leaves_waits_for_another_worker_without_using_an
     assert_eq!(early, None);
     assert_eq!(taken, Some(Outcome::Completed(id)));
     assert_eq!(effects(&pool).await, vec![("new".to_owned(), 1)]);
-    assert!(failed(&pool).await.unwrap().is_empty());
+    assert!(failed(&pool, 100).await.unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -635,9 +632,10 @@ async fn overdue_counts_the_failed_deadlines_and_measures_the_oldest_that_is_due
         .await
         .unwrap();
     make_due(&pool).await;
-    let once = WorkerConfig {
-        max_attempts: 1,
-        ..config(Duration::from_secs(30))
+    let once = {
+        let mut changed = config(Duration::from_secs(30));
+        changed.max_attempts = 1;
+        changed
     };
     let worker = DeadlineWorker::new(db.pool().await, Probe::new("worker").failing(), once);
     let failed = worker.run_once().await.unwrap();
@@ -655,13 +653,7 @@ async fn overdue_counts_the_failed_deadlines_and_measures_the_oldest_that_is_due
 
     let found = overdue(&pool).await.unwrap();
 
-    assert_eq!(
-        nothing,
-        Overdue {
-            failed: 0,
-            oldest: None
-        }
-    );
+    assert_eq!((nothing.failed, nothing.oldest), (0, None));
     assert_eq!(failed, Some(Outcome::Failed(failing)), "{failed:?}");
     assert_eq!(found.failed, 1);
     let oldest = found.oldest.unwrap();
@@ -762,9 +754,10 @@ async fn late_lists_the_deadlines_first_due_longer_ago_than_an_age_oldest_first_
         .await
         .unwrap();
     first_due_ago(&pool, failing, 400.0).await;
-    let once = WorkerConfig {
-        max_attempts: 1,
-        ..config(Duration::from_secs(30))
+    let once = {
+        let mut changed = config(Duration::from_secs(30));
+        changed.max_attempts = 1;
+        changed
     };
     let probe = Probe::new("worker").failing();
     let gives_up = DeadlineWorker::new(db.pool().await, probe.clone().knowing(&["other"]), once);
@@ -791,39 +784,40 @@ async fn late_lists_the_deadlines_first_due_longer_ago_than_an_age_oldest_first_
     assert_eq!(
         listed
             .into_iter()
-            .map(|deadline| LateDeadline {
-                late: Duration::ZERO,
-                ..deadline
-            })
+            .map(|deadline| (
+                deadline.id,
+                deadline.kind,
+                deadline.payload,
+                deadline.attempts,
+                deadline.last_error,
+                deadline.failed
+            ))
             .collect::<Vec<_>>(),
         vec![
-            LateDeadline {
-                id: failing,
-                kind: "other".to_owned(),
-                payload: serde_json::json!("failing"),
-                attempts: 1,
-                last_error: Some("the handler refused".to_owned()),
-                late: Duration::ZERO,
-                failed: true,
-            },
-            LateDeadline {
-                id: ids[2],
-                kind: "reminder".to_owned(),
-                payload: serde_json::json!("older"),
-                attempts: 1,
-                last_error: Some("the handler refused".to_owned()),
-                late: Duration::ZERO,
-                failed: false,
-            },
-            LateDeadline {
-                id: ids[1],
-                kind: "reminder".to_owned(),
-                payload: serde_json::json!("old"),
-                attempts: 0,
-                last_error: None,
-                late: Duration::ZERO,
-                failed: false,
-            },
+            (
+                failing,
+                "other".to_owned(),
+                serde_json::json!("failing"),
+                1,
+                Some("the handler refused".to_owned()),
+                true
+            ),
+            (
+                ids[2],
+                "reminder".to_owned(),
+                serde_json::json!("older"),
+                1,
+                Some("the handler refused".to_owned()),
+                false
+            ),
+            (
+                ids[1],
+                "reminder".to_owned(),
+                serde_json::json!("old"),
+                0,
+                None,
+                false
+            ),
         ]
     );
     assert_eq!(
@@ -908,7 +902,7 @@ async fn a_handler_that_panics_is_retried_like_one_that_failed_and_the_worker_go
         effects_by_deadline(&pool).await,
         vec![(next.0, 1), (first.0, 2)]
     );
-    assert!(failed(&pool).await.unwrap().is_empty());
+    assert!(failed(&pool, 100).await.unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -921,9 +915,10 @@ async fn a_failed_deadline_that_is_run_again_is_due_at_once_with_all_its_attempt
     let waiting = schedule(&pool, "reminder", "later", Duration::from_secs(3600))
         .await
         .unwrap();
-    let twice = WorkerConfig {
-        max_attempts: 2,
-        ..config(Duration::from_secs(30))
+    let twice = {
+        let mut changed = config(Duration::from_secs(30));
+        changed.max_attempts = 2;
+        changed
     };
     let refusing = DeadlineWorker::new(pool.clone(), Probe::new("refusing").failing(), twice);
     make_due_now(&pool, id).await;
@@ -945,7 +940,7 @@ async fn a_failed_deadline_that_is_run_again_is_due_at_once_with_all_its_attempt
     let one_that_is_gone = run_again(&pool, DeadlineId(uuid::Uuid::new_v4()))
         .await
         .unwrap();
-    let listed = failed(&pool).await.unwrap();
+    let listed = failed(&pool, 100).await.unwrap();
     let first = refusing.run_once().await.unwrap();
     let healthy = Probe::new("healthy");
     make_due_now(&pool, id).await;
@@ -991,14 +986,11 @@ async fn a_running_worker_runs_as_many_deadlines_at_once_as_its_concurrency_and_
     make_due(&pool).await;
     let release = Arc::new(Notify::new());
     let probe = Probe::new("w").held_until(&release);
-    let worker = DeadlineWorker::new(
-        db.pool().await,
-        probe.clone(),
-        WorkerConfig {
-            concurrency: 4,
-            ..config(Duration::from_secs(30))
-        },
-    );
+    let worker = DeadlineWorker::new(db.pool().await, probe.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.concurrency = 4;
+        changed
+    });
     let stop = Arc::new(Notify::new());
     let stopping = stop.clone();
     let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
@@ -1035,14 +1027,11 @@ async fn a_running_worker_wakes_at_the_due_time_it_saw_and_not_at_its_next_poll(
     let db = database().await;
     let pool = db.pool().await;
     let probe = Probe::new("w");
-    let worker = DeadlineWorker::new(
-        db.pool().await,
-        probe.clone(),
-        WorkerConfig {
-            poll_interval: Duration::from_secs(3600),
-            ..config(Duration::from_secs(30))
-        },
-    );
+    let worker = DeadlineWorker::new(db.pool().await, probe.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.poll_interval = Duration::from_secs(3600);
+        changed
+    });
     schedule(&pool, "reminder", &0, Duration::from_secs(2))
         .await
         .unwrap();
@@ -1174,15 +1163,12 @@ async fn a_running_worker_hands_deadlines_to_handle_many_in_batches_of_at_most_i
     }
     make_due(&pool).await;
     let batcher = Batcher::default();
-    run_until_none_due(
-        &db,
-        batcher.clone(),
-        WorkerConfig {
-            concurrency: 2,
-            batch: 4,
-            ..config(Duration::from_secs(30))
-        },
-    )
+    run_until_none_due(&db, batcher.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.concurrency = 2;
+        changed.batch = 4;
+        changed
+    })
     .await;
 
     let batches = batcher.batches.lock().unwrap().clone();
@@ -1215,14 +1201,11 @@ async fn a_failed_batch_is_rolled_back_and_each_of_its_deadlines_runs_alone() {
         .unwrap();
     make_due(&pool).await;
     let batcher = Batcher::default();
-    run_until_none_due(
-        &db,
-        batcher.clone(),
-        WorkerConfig {
-            batch: 8,
-            ..config(Duration::from_secs(30))
-        },
-    )
+    run_until_none_due(&db, batcher.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.batch = 8;
+        changed
+    })
     .await;
 
     assert_eq!(batcher.batches.lock().unwrap().clone(), vec![4]);
@@ -1275,14 +1258,11 @@ async fn a_deadline_cancelled_while_its_batch_ran_does_not_run_again_and_the_res
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let batcher = Batcher::default().held(&entered, &release);
-    let worker = DeadlineWorker::new(
-        db.pool().await,
-        batcher.clone(),
-        WorkerConfig {
-            batch: 8,
-            ..config(Duration::from_secs(30))
-        },
-    );
+    let worker = DeadlineWorker::new(db.pool().await, batcher.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.batch = 8;
+        changed
+    });
     let stop = Arc::new(Notify::new());
     let stopping = stop.clone();
     let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
@@ -1325,14 +1305,11 @@ async fn a_batch_does_not_wait_for_a_deadline_a_caller_holds_so_the_caller_meets
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let batcher = Batcher::default().held(&entered, &release);
-    let worker = DeadlineWorker::new(
-        db.pool().await,
-        batcher.clone(),
-        WorkerConfig {
-            batch: 8,
-            ..config(Duration::from_secs(30))
-        },
-    );
+    let worker = DeadlineWorker::new(db.pool().await, batcher.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.batch = 8;
+        changed
+    });
     let stop = Arc::new(Notify::new());
     let stopping = stop.clone();
     let running = tokio::spawn(async move { worker.run(stopping.notified()).await });
@@ -1382,14 +1359,11 @@ async fn a_batch_whose_handle_many_panicked_is_rolled_back_and_each_of_its_deadl
     }
     make_due(&pool).await;
     let batcher = Batcher::default().panicking_in_batch(1);
-    let panics = run_until_none_due(
-        &db,
-        batcher.clone(),
-        WorkerConfig {
-            batch: 8,
-            ..config(Duration::from_secs(30))
-        },
-    )
+    let panics = run_until_none_due(&db, batcher.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.batch = 8;
+        changed
+    })
     .await;
 
     assert_eq!(panics, 1);
@@ -1415,14 +1389,11 @@ async fn a_deadline_that_leaves_its_batch_is_left_alone_and_the_rest_complete() 
         .unwrap();
     make_due(&pool).await;
     let batcher = Batcher::default();
-    run_until_none_due(
-        &db,
-        batcher.clone(),
-        WorkerConfig {
-            batch: 8,
-            ..config(Duration::from_secs(30))
-        },
-    )
+    run_until_none_due(&db, batcher.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.batch = 8;
+        changed
+    })
     .await;
 
     assert_eq!(batcher.batches.lock().unwrap().clone(), vec![3]);
@@ -1454,14 +1425,11 @@ async fn the_deadlines_of_a_failed_batch_run_alone_one_after_another() {
         .unwrap();
     make_due(&pool).await;
     let batcher = Batcher::default();
-    run_until_none_due(
-        &db,
-        batcher.clone(),
-        WorkerConfig {
-            batch: 8,
-            ..config(Duration::from_secs(30))
-        },
-    )
+    run_until_none_due(&db, batcher.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.batch = 8;
+        changed
+    })
     .await;
 
     assert_eq!(batcher.alone.load(Ordering::SeqCst), 4);
@@ -1484,14 +1452,11 @@ async fn a_batch_whose_deadline_is_locked_for_a_moment_commits_without_running_a
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let batcher = Batcher::default().held(&entered, &release);
-    let worker = DeadlineWorker::new(
-        db.pool().await,
-        batcher.clone(),
-        WorkerConfig {
-            batch: 8,
-            ..config(Duration::from_secs(30))
-        },
-    );
+    let worker = DeadlineWorker::new(db.pool().await, batcher.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.batch = 8;
+        changed
+    });
     let stop = Arc::new(Notify::new());
     let stopping = stop.clone();
     let running = tokio::spawn(async move { worker.run(stopping.notified()).await });

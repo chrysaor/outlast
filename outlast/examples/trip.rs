@@ -163,9 +163,8 @@ async fn book(pool: &PgPool, trip: &str, price: i64) -> Result<Vec<String>, BoxE
 }
 
 async fn database() -> Postgres {
-    let mut migrations = outlast::migrations();
-    migrations.push(TRIP_LOG);
-    Postgres::start(&migrations).await
+    let migrations = outlast::migrations();
+    Postgres::start(migrations.iter().map(|m| m.sql).chain([TRIP_LOG])).await
 }
 
 #[tokio::main]

@@ -1646,13 +1646,12 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "outlast"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "futures-util",
  "serde",
  "serde_json",
  "sqlx",
- "time",
  "tokio",
  "tracing",
  "uuid",
@@ -1673,7 +1672,7 @@ dependencies = [
 
 [[package]]
 name = "outlast-testkit"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "sqlx",
  "testcontainers",
@@ -2530,7 +2529,6 @@ dependencies = [
  "sha2",
  "smallvec",
  "thiserror",
- "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -2599,7 +2597,6 @@ dependencies = [
  "sha2",
  "sqlx-core",
  "thiserror",
- "time",
  "tracing",
  "uuid",
 ]
@@ -2635,7 +2632,6 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror",
- "time",
  "tracing",
  "uuid",
  "whoami",
@@ -2661,7 +2657,6 @@ dependencies = [
  "serde",
  "sqlx-core",
  "thiserror",
- "time",
  "tracing",
  "url",
  "uuid",

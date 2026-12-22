@@ -6,9 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+This release has the breaks of the API that 1.0 needs, together. The tables, the SQL of the migrations and the behavior of the workers do not change.
+
 ### Added
 
+- `Message::new`, `Deadline::new` and `Recorded::new` make the value that your `Transport`, `DeadlineHandler`, `Projection` or `Relay` receives, for a test without a database.
+- `Backoff::new`.
 - [ROADMAP.md](ROADMAP.md): what 1.0 will promise, what it needs first, and what a 0.x release may break. From 0.7.0 on, a patch release changes no public signature, raises no version that outlast needs and adds no migration entry.
+
+### Changed
+
+- `migrations()` and each `MIGRATIONS` hold a `Migration` with a `part`, a `name` and the `sql`, in place of the SQL alone. When you recorded an entry by its text, compare it with `sql`, which did not change.
+
+  ```rust
+  for sql in outlast::migrations() { sqlx::raw_sql(sql).execute(&pool).await?; }                         // 0.6
+  for migration in outlast::migrations() { sqlx::raw_sql(migration.sql).execute(&pool).await?; }         // 0.7
+  ```
+
+- `Backoff`, `DispatcherConfig`, `WorkerConfig` and both `RunnerConfig` are `#[non_exhaustive]`, so that a later release can add a field. Start from the default and set your fields.
+
+  ```rust
+  let config = WorkerConfig { concurrency: 8, ..WorkerConfig::default() }; // 0.6
+
+  let mut config = WorkerConfig::default();                                // 0.7
+  config.concurrency = 8;
+  config.backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
+  ```
+
+- `saga::Error`, `events::AppendError` and the `Outcome` of the outbox, of deadlines and of projections are `#[non_exhaustive]`. A `match` on one of them needs a `_` arm.
+- The structs that a call returns or a handler receives are `#[non_exhaustive]`: `Message`, `Waiting`, `LateMessage`, `Deadline`, `Overdue`, `FailedDeadline`, `LateDeadline`, `Recorded` and `Status`, and also `NewEvent` and `Undelivered`. Read their fields as before. Make one with its `new`, or with `Undelivered::all` and `Undelivered::after`.
+- `Dispatcher::with_send_timeout(time)` is the field `DispatcherConfig::send_within`, `Some(time)`. The default stays no limit.
+- `Recorded::payload_as` is `Recorded::payload`, as for a message and a deadline.
+- `Recorded::recorded_at` is a `std::time::SystemTime` in place of a `time::OffsetDateTime`, and outlast no longer depends on `time`: with every part it adds 6 crates to a service that has sqlx and tokio, in place of 12. For the old type, enable the feature `std` of `time` and write `OffsetDateTime::from(event.recorded_at)`.
+- `deadline::failed` takes the most deadlines to list, as `late` does: `failed(&pool, 100)`.
+- `WorkerConfig::batch` is a `u32`, as in both `RunnerConfig`.
+- `Runner::of_part` takes any `impl Into<String>` as the name, as `Runner::new` does.
+- What the feature `failpoints` adds to the API can change in any release.
 
 ## [0.6.4] - 2026-12-19
 

@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use outlast::outbox::{
-    Backoff, BoxError, Dispatcher, DispatcherConfig, LateMessage, MIGRATIONS, Message, Outcome,
-    Transport, Waiting, cancel, late, publish, waiting,
+    Backoff, BoxError, Dispatcher, DispatcherConfig, MIGRATIONS, Message, Outcome, Transport,
+    cancel, late, publish, waiting,
 };
 use outlast_testkit::{Postgres, eventually, within};
 use sqlx::PgPool;
@@ -14,7 +14,11 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 async fn database() -> Postgres {
-    Postgres::start_with(MIGRATIONS, &[("track_commit_timestamp", "on")]).await
+    Postgres::start_with(
+        MIGRATIONS.iter().map(|m| m.sql),
+        &[("track_commit_timestamp", "on")],
+    )
+    .await
 }
 
 #[derive(Clone)]
@@ -122,14 +126,13 @@ impl Transport for Wire {
 }
 
 fn config(lease: Duration) -> DispatcherConfig {
-    DispatcherConfig {
-        lease,
-        poll_interval: Duration::from_millis(20),
-        backoff: Backoff {
-            first: Duration::from_secs(10),
-            max: Duration::from_secs(60),
-        },
-        concurrency: 1,
+    {
+        let mut changed = DispatcherConfig::default();
+        changed.lease = lease;
+        changed.poll_interval = Duration::from_millis(20);
+        changed.backoff = Backoff::new(Duration::from_secs(10), Duration::from_secs(60));
+        changed.concurrency = 1;
+        changed
     }
 }
 
@@ -606,13 +609,7 @@ async fn a_message_that_keeps_failing_waits_since_it_was_published_however_often
     let retried = dispatcher.run_once().await.unwrap();
     let held = waiting(&pool).await.unwrap();
 
-    assert_eq!(
-        empty,
-        Waiting {
-            messages: 0,
-            oldest: None
-        }
-    );
+    assert_eq!((empty.messages, empty.oldest), (0, None));
     assert!(
         matches!(retried, Some(Outcome::Retrying { .. })),
         "{retried:?}"
@@ -671,31 +668,29 @@ async fn late_lists_the_messages_published_longer_ago_than_an_age_oldest_first_a
     assert_eq!(
         listed
             .into_iter()
-            .map(|message| LateMessage {
-                id: Uuid::nil(),
-                waited: Duration::ZERO,
-                ..message
-            })
+            .map(|message| (
+                message.key,
+                message.kind,
+                message.payload,
+                message.attempts,
+                message.last_error
+            ))
             .collect::<Vec<_>>(),
         vec![
-            LateMessage {
-                id: Uuid::nil(),
-                key: "wallet-3".to_owned(),
-                kind: "note".to_owned(),
-                payload: serde_json::json!("wallet-3"),
-                attempts: 1,
-                last_error: Some("the broker refused".to_owned()),
-                waited: Duration::ZERO,
-            },
-            LateMessage {
-                id: Uuid::nil(),
-                key: "wallet-2".to_owned(),
-                kind: "note".to_owned(),
-                payload: serde_json::json!("wallet-2"),
-                attempts: 0,
-                last_error: None,
-                waited: Duration::ZERO,
-            },
+            (
+                "wallet-3".to_owned(),
+                "note".to_owned(),
+                serde_json::json!("wallet-3"),
+                1,
+                Some("the broker refused".to_owned())
+            ),
+            (
+                "wallet-2".to_owned(),
+                "note".to_owned(),
+                serde_json::json!("wallet-2"),
+                0,
+                None
+            ),
         ]
     );
     assert_eq!(one.len(), 1);
@@ -931,10 +926,11 @@ impl Transport for Lanes {
 }
 
 fn sending_at_once(concurrency: usize, poll_interval: Duration) -> DispatcherConfig {
-    DispatcherConfig {
-        poll_interval,
-        concurrency,
-        ..config(Duration::from_secs(30))
+    {
+        let mut changed = config(Duration::from_secs(30));
+        changed.poll_interval = poll_interval;
+        changed.concurrency = concurrency;
+        changed
     }
 }
 
@@ -1547,8 +1543,11 @@ async fn a_send_that_outlasts_the_send_timeout_is_dropped_and_retried_while_the_
     let id = publish(&pool, "wallet-1", "note", "charged").await.unwrap();
     make_available(&pool).await;
     let wire = FirstHeld::default();
-    let dispatcher = Dispatcher::new(pool.clone(), wire.clone(), config(Duration::from_secs(30)))
-        .with_send_timeout(Duration::from_millis(50));
+    let dispatcher = Dispatcher::new(pool.clone(), wire.clone(), {
+        let mut changed = config(Duration::from_secs(30));
+        changed.send_within = Some(Duration::from_millis(50));
+        changed
+    });
 
     let outcome = within("the send to time out", dispatcher.run_once())
         .await
@@ -1582,20 +1581,12 @@ async fn a_running_dispatcher_whose_send_timeout_is_below_its_lease_never_sends_
     publish(&pool, "wallet-1", "note", "2").await.unwrap();
     make_available(&pool).await;
     let wire = FirstHeld::default();
-    let running = Running::start(
-        Dispatcher::new(
-            db.pool().await,
-            wire.clone(),
-            DispatcherConfig {
-                backoff: Backoff {
-                    first: Duration::from_millis(10),
-                    max: Duration::from_millis(10),
-                },
-                ..sending_at_once(2, Duration::from_millis(20))
-            },
-        )
-        .with_send_timeout(Duration::from_millis(100)),
-    );
+    let running = Running::start(Dispatcher::new(db.pool().await, wire.clone(), {
+        let mut changed = sending_at_once(2, Duration::from_millis(20));
+        changed.backoff = Backoff::new(Duration::from_millis(10), Duration::from_millis(10));
+        changed.send_within = Some(Duration::from_millis(100));
+        changed
+    }));
     within("the first send to start", wire.entered.notified()).await;
 
     eventually("the dispatcher to send 1 again, then 2", || async {
@@ -1607,4 +1598,16 @@ async fn a_running_dispatcher_whose_send_timeout_is_below_its_lease_never_sends_
 
     assert_eq!(wire.sent(), vec!["1", "2"]);
     assert_eq!(wire.calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_message_for_a_test_of_a_transport_needs_no_database() {
+    let message = Message::new("wallet-1", "charged", &300).unwrap();
+
+    assert_eq!(
+        (message.key.as_str(), message.kind.as_str()),
+        ("wallet-1", "charged")
+    );
+    assert_eq!(message.payload::<i64>().unwrap(), 300);
+    assert_eq!(message.attempt, 1);
 }

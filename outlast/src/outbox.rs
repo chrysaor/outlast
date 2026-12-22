@@ -1,6 +1,7 @@
 #![doc = include_str!("../docs/outbox.md")]
 #![warn(missing_docs)]
 
+use crate::Migration;
 use std::future::Future;
 use std::pin::pin;
 use std::time::Duration;
@@ -21,9 +22,17 @@ use uuid::Uuid;
 /// [`crate::migrations`] for the SQL of every module the features turn on.
 /// The tables are created in the first schema of the connection's
 /// `search_path`.
-pub const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/outbox/0001_create_outlast_outbox.sql"),
-    include_str!("../migrations/outbox/0002_outlast_outbox_published_at.sql"),
+pub const MIGRATIONS: &[Migration] = &[
+    Migration::new(
+        "outbox",
+        "0001_create_outlast_outbox",
+        include_str!("../migrations/outbox/0001_create_outlast_outbox.sql"),
+    ),
+    Migration::new(
+        "outbox",
+        "0002_outlast_outbox_published_at",
+        include_str!("../migrations/outbox/0002_outlast_outbox_published_at.sql"),
+    ),
 ];
 
 /// The places where a test can stop a [`Dispatcher`], compiled only with the
@@ -72,6 +81,7 @@ macro_rules! failpoint {
 
 /// The messages that are not sent yet.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Waiting {
     /// The number of messages in the outbox.
     pub messages: u64,
@@ -97,6 +107,7 @@ pub async fn waiting<'c>(executor: impl PgExecutor<'c>) -> Result<Waiting, sqlx:
 
 /// A message that was published some time ago and is not sent yet.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LateMessage {
     /// The id that [`publish`] returned.
     pub id: Uuid,
@@ -202,6 +213,7 @@ where
 
 /// A stored message, as a transport receives it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Message {
     /// The id [`publish`] returned. A message delivered twice carries the
     /// same id both times, so a consumer can drop the repeat.
@@ -217,6 +229,22 @@ pub struct Message {
 }
 
 impl Message {
+    /// A message as a dispatcher hands it over on its first attempt, with a
+    /// new random id, for a test of your [`Transport`].
+    pub fn new(
+        key: impl Into<String>,
+        kind: impl Into<String>,
+        payload: &(impl Serialize + ?Sized),
+    ) -> Result<Message, serde_json::Error> {
+        Ok(Message {
+            id: Uuid::new_v4(),
+            key: key.into(),
+            kind: kind.into(),
+            payload: serde_json::to_value(payload)?,
+            attempt: 1,
+        })
+    }
+
     /// Deserializes the payload.
     pub fn payload<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         T::deserialize(&self.payload)
@@ -237,7 +265,18 @@ pub trait Transport: Send + Sync {
 }
 
 /// How a [`Dispatcher`] takes and retries messages.
+///
+/// Start from the default and set the fields that you change, because a
+/// later release can add a field:
+///
+/// ```
+/// use outlast::outbox::DispatcherConfig;
+///
+/// let mut config = DispatcherConfig::default();
+/// config.concurrency = 8;
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DispatcherConfig {
     /// How long a dispatcher owns a message it took. After that another
     /// dispatcher may take it, and the first dispatcher's result is rejected.
@@ -252,6 +291,21 @@ pub struct DispatcherConfig {
     /// How many messages [`Dispatcher::run`] sends at the same time, each of
     /// another key while each send finishes within its lease. 0 counts as 1.
     pub concurrency: usize,
+    /// The time one send gets, `None` for as long as it takes. A send that
+    /// takes longer is dropped and recorded as failed, so its message is
+    /// retried after its backoff, as after an error of the transport.
+    ///
+    /// The lease starts when the claim is written, and in
+    /// [`Dispatcher::run`] a claim can wait behind the writes of earlier
+    /// results before its send starts, so a send can have less than the
+    /// lease left. A time shorter than [`DispatcherConfig::lease`] makes a
+    /// send that outlives its lease less likely, and cannot rule it out.
+    /// Dropping a send stops the local side only: an operation the receiver
+    /// already took can still take effect after the retry and after later
+    /// messages of its key. The receiver must take repeats, as after any
+    /// retry, for example by recording the message id with [`crate::inbox`]
+    /// in the transaction of its effect.
+    pub send_within: Option<Duration>,
 }
 
 impl Default for DispatcherConfig {
@@ -264,6 +318,7 @@ impl Default for DispatcherConfig {
                 max: Duration::from_secs(60),
             },
             concurrency: 1,
+            send_within: None,
         }
     }
 }
@@ -377,6 +432,7 @@ impl Notifier {
 
 /// What [`Dispatcher::run_once`] did with the message it took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     /// The transport sent the message and it is gone from the outbox.
     Delivered(Uuid),
@@ -400,14 +456,13 @@ pub enum Outcome {
 /// table. At most one message per key is in flight while each send finishes
 /// within its lease. A send that outlives its lease can be taken over by any
 /// dispatcher, this one included, which can then send the later messages of
-/// its key before the late send ends. [`Dispatcher::with_send_timeout`]
+/// its key before the late send ends. [`DispatcherConfig::send_within`]
 /// makes such a send less likely, and cannot rule it out.
 pub struct Dispatcher<T> {
     pool: PgPool,
     transport: T,
     kinds: Vec<String>,
     config: DispatcherConfig,
-    send_timeout: Option<Duration>,
     panics: Panics,
     wake: Wake,
     #[cfg(feature = "failpoints")]
@@ -445,7 +500,6 @@ impl<T: Transport> Dispatcher<T> {
             transport,
             kinds,
             config,
-            send_timeout: None,
             panics: Panics::default(),
             wake: Wake(Default::default()),
             #[cfg(feature = "failpoints")]
@@ -463,28 +517,6 @@ impl<T: Transport> Dispatcher<T> {
     /// it before the dispatcher moves into its task.
     pub fn wake(&self) -> Wake {
         self.wake.clone()
-    }
-
-    /// Drops a send that has not finished after `timeout` and records it as
-    /// failed, so its message is retried after its backoff, as after an
-    /// error of the transport. Without it a send runs until it finishes.
-    ///
-    /// When a send times out, the dispatcher drops its future and writes
-    /// the retry under its claim token, which a lease that already ended
-    /// fences as any other write. The lease starts when the claim is
-    /// written, and in [`Dispatcher::run`] a claim can wait behind the
-    /// writes of earlier results before its send starts, so a send can
-    /// have less than the lease left. A timeout shorter than
-    /// [`DispatcherConfig::lease`] makes a send that outlives its lease
-    /// less likely, and cannot rule it out. Dropping the future stops the
-    /// local side only: an operation the receiver already took can still
-    /// take effect after the retry and after later messages of its key.
-    /// The receiver must take repeats, as after any retry, for example by
-    /// recording the message id with [`crate::inbox`] in the transaction of
-    /// its effect.
-    pub fn with_send_timeout(mut self, timeout: Duration) -> Self {
-        self.send_timeout = Some(timeout);
-        self
     }
 
     /// Stops this dispatcher where `registry` says, at the places that
@@ -745,7 +777,7 @@ impl<T: Transport> Dispatcher<T> {
                 self.transport.send(message).await
             }
         };
-        match self.send_timeout {
+        match self.config.send_within {
             Some(timeout) => tokio::time::timeout(timeout, sent)
                 .await
                 .unwrap_or_else(|_| {

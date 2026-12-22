@@ -11,12 +11,28 @@ const ORDERS: &str = "CREATE TABLE orders (id text PRIMARY KEY, status text NOT 
 
 async fn database() -> Postgres {
     let mut migrations = Vec::new();
-    migrations.extend_from_slice(outlast::outbox::MIGRATIONS);
-    migrations.extend_from_slice(outlast::inbox::MIGRATIONS);
-    migrations.extend_from_slice(outlast::deadline::MIGRATIONS);
-    migrations.extend_from_slice(outlast::saga::MIGRATIONS);
+    migrations.extend(
+        outlast::outbox::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
+    migrations.extend(
+        outlast::inbox::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
+    migrations.extend(
+        outlast::deadline::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
+    migrations.extend(
+        outlast::saga::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
     migrations.push(ORDERS);
-    Postgres::start(&migrations).await
+    Postgres::start(migrations).await
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

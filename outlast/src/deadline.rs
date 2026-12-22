@@ -1,6 +1,7 @@
 #![doc = include_str!("../docs/deadline.md")]
 #![warn(missing_docs)]
 
+use crate::Migration;
 use std::future::Future;
 use std::time::Duration;
 
@@ -17,9 +18,17 @@ use uuid::Uuid;
 /// [`crate::migrations`] for the SQL of every module the features turn on.
 /// The tables are created in the first schema of the connection's
 /// `search_path`.
-pub const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/deadline/0001_create_outlast_deadline.sql"),
-    include_str!("../migrations/deadline/0002_outlast_deadline_first_due_at.sql"),
+pub const MIGRATIONS: &[Migration] = &[
+    Migration::new(
+        "deadline",
+        "0001_create_outlast_deadline",
+        include_str!("../migrations/deadline/0001_create_outlast_deadline.sql"),
+    ),
+    Migration::new(
+        "deadline",
+        "0002_outlast_deadline_first_due_at",
+        include_str!("../migrations/deadline/0002_outlast_deadline_first_due_at.sql"),
+    ),
 ];
 
 /// The identifier of a scheduled deadline.
@@ -96,6 +105,7 @@ pub async fn run_again<'c>(
 
 /// A deadline that used all its attempts and does not run again by itself.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct FailedDeadline {
     /// The deadline.
     pub id: DeadlineId,
@@ -111,6 +121,7 @@ pub struct FailedDeadline {
 
 /// The deadlines that did not run when they were due.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Overdue {
     /// The number of deadlines that used all their attempts.
     pub failed: u64,
@@ -139,12 +150,17 @@ pub async fn overdue<'c>(executor: impl PgExecutor<'c>) -> Result<Overdue, sqlx:
     })
 }
 
-/// Lists the deadlines that used all their attempts, oldest due first.
-pub async fn failed<'c>(executor: impl PgExecutor<'c>) -> Result<Vec<FailedDeadline>, sqlx::Error> {
+/// Lists the deadlines that used all their attempts, oldest due first, at
+/// most `limit` of them.
+pub async fn failed<'c>(
+    executor: impl PgExecutor<'c>,
+    limit: u32,
+) -> Result<Vec<FailedDeadline>, sqlx::Error> {
     let rows: Vec<(Uuid, String, Value, i32, Option<String>)> = sqlx::query_as(
         "SELECT id, kind, payload, attempts, last_error FROM outlast_deadline \
-         WHERE failed_at IS NOT NULL ORDER BY due_at",
+         WHERE failed_at IS NOT NULL ORDER BY due_at, id LIMIT $1",
     )
+    .bind(i64::from(limit))
     .fetch_all(executor)
     .await?;
     Ok(rows
@@ -163,6 +179,7 @@ pub async fn failed<'c>(executor: impl PgExecutor<'c>) -> Result<Vec<FailedDeadl
 /// one that no worker took, one that waits for its next attempt, or one that
 /// used all its attempts.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct LateDeadline {
     /// The deadline.
     pub id: DeadlineId,
@@ -221,6 +238,7 @@ pub async fn late<'c>(
 
 /// A due deadline, as a handler receives it.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Deadline {
     /// The deadline.
     pub id: DeadlineId,
@@ -233,6 +251,20 @@ pub struct Deadline {
 }
 
 impl Deadline {
+    /// A deadline as a worker hands it over on its first attempt, with a new
+    /// random id, for a test of your [`DeadlineHandler`].
+    pub fn new(
+        kind: impl Into<String>,
+        payload: &(impl Serialize + ?Sized),
+    ) -> Result<Deadline, serde_json::Error> {
+        Ok(Deadline {
+            id: DeadlineId(Uuid::new_v4()),
+            kind: kind.into(),
+            payload: serde_json::to_value(payload)?,
+            attempt: 1,
+        })
+    }
+
     /// Deserializes the payload.
     pub fn payload<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         T::deserialize(&self.payload)
@@ -300,7 +332,18 @@ pub trait DeadlineHandler: Send + Sync {
 }
 
 /// How a [`DeadlineWorker`] takes and retries deadlines.
+///
+/// Start from the default and set the fields that you change, because a
+/// later release can add a field:
+///
+/// ```
+/// use outlast::deadline::WorkerConfig;
+///
+/// let mut config = WorkerConfig::default();
+/// config.concurrency = 8;
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WorkerConfig {
     /// How long a worker owns a deadline it took. After that another worker
     /// may take it, and the first worker's result is rejected. With
@@ -330,7 +373,7 @@ pub struct WorkerConfig {
     /// It gains most when `handle_many` is overridden to do the work of the
     /// batch in a few statements; the default still runs the handlers one
     /// after another, within one lease.
-    pub batch: usize,
+    pub batch: u32,
 }
 
 impl Default for WorkerConfig {
@@ -351,6 +394,7 @@ impl Default for WorkerConfig {
 
 /// What [`DeadlineWorker::run_once`] did with the deadline it took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outcome {
     /// The handler succeeded and the deadline is gone.
     Completed(DeadlineId),
@@ -458,7 +502,7 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     }
 
     async fn steps(&self) -> Result<Duration, sqlx::Error> {
-        let batch = self.config.batch.max(1);
+        let batch = usize::try_from(self.config.batch.max(1)).unwrap_or(usize::MAX);
         let (claims, next) = self
             .claim(self.config.concurrency.max(1).saturating_mul(batch))
             .await?;

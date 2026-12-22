@@ -70,7 +70,7 @@ You will read the tables of outlast: for a dashboard, for an alert, for a questi
 
 ### Migrations
 
-1. An entry that was released never changes, not by one byte. Record an applied entry by its name or by its text.
+1. An entry that was released never changes, not by one byte. Record an applied entry by its part and its name.
 2. An entry only adds: a table, a column that is nullable or has a default, an index. Every release of the same major runs on the tables after it, and so does the last release of the major before. So apply the entries first, start the new code after, and roll the code back without touching the tables.
 3. Inside a major, the calls you already make work on the tables as its first release left them. A minor release adds an entry only for a new call or a new part, and the documents of that call name the entry.
 4. A new major can need every entry that was released before it.
@@ -122,7 +122,7 @@ Each row is something a user feels. The numbers of today were read or counted on
 | What the migrations put into your database | 6 tables with their indexes and constraints, in 10 entries. No function, no trigger, no extension | Tables, columns and indexes only | A test fails on an entry that creates a function, a procedure, a trigger or an extension |
 | Tools to install before the first message | None: the Example applies the entries itself | None | The job `adoption` |
 | Lines to add to `Cargo.toml` | 3: `outlast`, `sqlx`, `tokio` | 3 | The job `adoption` uses the Install section as it is |
-| Crates that outlast adds to a build that has `sqlx` and `tokio` as the Install section lists them | 12 with every part. 1 with `inbox` alone. 6 with `outbox`, `deadline` or `saga` alone. 12 with `events` or `projection`: 6 of them are `time` and what it needs, for one field | No more than today, and 6 with every part once that field no longer needs `time` | A step `weight` of `make verify` counts `cargo tree -e normal` of a crate with and without outlast, and fails above the numbers kept in the repository |
+| Crates that outlast adds to a build that has `sqlx` and `tokio` as the Install section lists them | 12 with every part. 1 with `inbox` alone. 6 with `outbox`, `deadline` or `saga` alone. 12 with `events` or `projection` | 6 with every part, as in the code of 0.7.0, which no longer needs `time`. 1 with `inbox` alone | A step `weight` of `make verify` counts `cargo tree -e normal` of a crate with and without outlast, and fails above the numbers kept in the repository |
 | Code for a first message | 53 lines, the Example of the README | No more | A test counts the lines of `examples/first_message.rs` |
 | Time from `cargo run` to the first message, the first build included | 15 s with 0.6.3, once, by hand, on a laptop ([README](README.md#run-the-examples)) | A number from the CI runner for each release, in [outlast-bench](outlast-bench/README.md). The first runs set the budget | The job `adoption` makes a new crate, takes the Example and the Install section as they are, and fails when no message is printed |
 | Time that outlast adds to a clean build | Not measured | A number from the CI runner for each release | The job `adoption` builds the crate with and without outlast |
@@ -154,17 +154,12 @@ In Rust, none of the three crates that AGENTS.md names is at 1.0: obix is at 0.2
 
 ## Before 1.0
 
-Each row is done when its check passes in CI. The rows on the API break code, so they come in 0.x minors, see [Until 1.0](#until-10).
+The API is ready: the code of 0.7.0 has the breaks that 1.0 needs, and [CHANGELOG.md](CHANGELOG.md) lists each with the code before and after. A later release can add a field to a config or to what a call returns, and a case to an error or an outcome. `Receipt`, `Delivery`, `Expected` and `Appended` stay closed: a new answer there needs a decision from you, so it is a new major.
+
+Each row is done when its check passes in CI.
 
 | What | Done when |
 | --- | --- |
-| A config takes a new field without a break | `Backoff`, `DispatcherConfig`, `WorkerConfig` and both `RunnerConfig` are `#[non_exhaustive]`. `Backoff` has a constructor. The documents build a config from `Default` and set its fields |
-| An error or an outcome can gain a case | `saga::Error`, `events::AppendError` and the three `Outcome` enums are `#[non_exhaustive]`. `Receipt`, `Delivery`, `Expected` and `Appended` stay closed, and their documents say that a new answer is a new major |
-| A struct can gain a field | `Message`, `Deadline`, `Recorded`, `NewEvent`, `Status`, `Waiting`, `Overdue`, `FailedDeadline`, `LateMessage`, `LateDeadline` and `Undelivered` are `#[non_exhaustive]`. `NewEvent` and `Undelivered` are built with the constructors they have. `Message`, `Deadline` and `Recorded` get one, for the tests of your transport and your handlers |
-| One name for one thing | `Recorded::payload`, like `Message::payload` and `Deadline::payload`. The time a send gets is a field of `DispatcherConfig`, as `deliver_within` is one of the relay. `batch` has one type. `new` and `of_part` take the name in one way |
-| Nothing public that no document shows a use for | `Panics::caught` and `Panicked` are private, and `Panics::count` stays. `deadline::failed` takes a limit, like every other list |
-| sqlx is the only public dependency below 1.0 | `Recorded::recorded_at` is a `std::time::SystemTime`, and the feature `events` no longer brings `time`. The feature `failpoints` is outside semver, and the README says so |
-| A migration entry has a name | `migrations()` and each `MIGRATIONS` give the part, the name and the SQL of an entry |
 | A tool checks semver | A step of `make verify` and a job of CI run `cargo semver-checks` against the last release |
 | Every table is documented, and the documents match the tables | The page of each part has "The table" with the name, the type and the meaning of each column, `outlast_projection` included. A test compares these with the columns that the migrations create. The README names all six tables |
 | The names that outlast stores or sends are written down | One section lists them, and a test pins each. Today tests pin the name of a saga and the part of a stream, not the lock of a key nor the channel. The pages of the inbox and of deadlines say that a consumer or a kind of yours must not begin with `durably-saga:` |

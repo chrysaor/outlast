@@ -16,12 +16,28 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 async fn database() -> Postgres {
     let mut migrations = Vec::new();
-    migrations.extend_from_slice(outlast::outbox::MIGRATIONS);
-    migrations.extend_from_slice(outlast::inbox::MIGRATIONS);
-    migrations.extend_from_slice(outlast::deadline::MIGRATIONS);
-    migrations.extend_from_slice(outlast::saga::MIGRATIONS);
+    migrations.extend(
+        outlast::outbox::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
+    migrations.extend(
+        outlast::inbox::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
+    migrations.extend(
+        outlast::deadline::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
+    migrations.extend(
+        outlast::saga::MIGRATIONS
+            .iter()
+            .map(|migration| migration.sql),
+    );
     migrations.push(EFFECT);
-    Postgres::start_with(&migrations, &[("track_commit_timestamp", "on")]).await
+    Postgres::start_with(migrations, &[("track_commit_timestamp", "on")]).await
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -346,21 +362,16 @@ async fn someone_waits_for_a_lock(pool: &PgPool) {
 }
 
 fn worker<S: Saga>(pool: PgPool, saga: S) -> DeadlineWorker<Timeouts<S>> {
-    DeadlineWorker::new(
-        pool,
-        Timeouts::new(saga),
-        WorkerConfig {
-            lease: Duration::from_secs(30),
-            poll_interval: Duration::from_millis(20),
-            max_attempts: 4,
-            backoff: Backoff {
-                first: Duration::from_secs(10),
-                max: Duration::from_secs(60),
-            },
-            concurrency: 1,
-            batch: 1,
-        },
-    )
+    DeadlineWorker::new(pool, Timeouts::new(saga), {
+        let mut changed = WorkerConfig::default();
+        changed.lease = Duration::from_secs(30);
+        changed.poll_interval = Duration::from_millis(20);
+        changed.max_attempts = 4;
+        changed.backoff = Backoff::new(Duration::from_secs(10), Duration::from_secs(60));
+        changed.concurrency = 1;
+        changed.batch = 1;
+        changed
+    })
 }
 
 fn by(worker: &str, note: &str) -> (String, String) {
@@ -996,7 +1007,7 @@ impl Saga for Reminder {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_deadline_that_reaches_an_instance_after_it_ended_performs_nothing() {
-    use outlast::deadline::{Deadline, DeadlineHandler, DeadlineId};
+    use outlast::deadline::{Deadline, DeadlineHandler};
 
     let db = database().await;
     let pool = db.pool().await;
@@ -1006,12 +1017,7 @@ async fn a_deadline_that_reaches_an_instance_after_it_ended_performs_nothing() {
     took(&pool, &reminder, Note::Open("r1")).await;
     took(&pool, &reminder, Note::Close("r1")).await;
     let calls_before = reminder.calls.load(std::sync::atomic::Ordering::SeqCst);
-    let claimed = Deadline {
-        id: DeadlineId(Uuid::new_v4()),
-        kind: "durably-saga:reminder".to_owned(),
-        payload: json!("r1"),
-        attempt: 1,
-    };
+    let claimed = Deadline::new("durably-saga:reminder", "r1").unwrap();
 
     let mut conn = pool.acquire().await.unwrap();
     let handled = Timeouts::new(reminder.clone())

@@ -25,10 +25,10 @@ async fn database() -> Postgres {
     let migrations: Vec<&'static str> = outlast::events::MIGRATIONS
         .iter()
         .chain(outlast::projection::MIGRATIONS)
-        .copied()
+        .map(|migration| migration.sql)
         .chain([READ_MODEL])
         .collect();
-    Postgres::start(&migrations).await
+    Postgres::start(migrations).await
 }
 
 async fn read(pool: &PgPool, book: &str, pages: i64) {
@@ -148,11 +148,13 @@ impl Projection for Pages {
 }
 
 fn config(lease: Duration) -> RunnerConfig {
-    RunnerConfig {
-        lease,
-        poll_interval: Duration::from_millis(20),
-        batch: 2,
-        together: false,
+    {
+        let mut changed = RunnerConfig::default();
+        changed.lease = lease;
+        changed.poll_interval = Duration::from_millis(20);
+        changed.batch = 2;
+        changed.together = false;
+        changed
     }
 }
 
@@ -529,10 +531,11 @@ impl Projection for Seen {
 }
 
 fn together(batch: u32) -> RunnerConfig {
-    RunnerConfig {
-        batch,
-        together: true,
-        ..config(Duration::from_secs(30))
+    {
+        let mut changed = config(Duration::from_secs(30));
+        changed.batch = batch;
+        changed.together = true;
+        changed
     }
 }
 
@@ -725,14 +728,11 @@ async fn a_part_passes_the_events_of_other_parts_without_a_transaction_for_each(
     for book in 0..30 {
         read(&pool, &book.to_string(), 1).await;
     }
-    let parts = parts_of(
-        &pool,
-        3,
-        RunnerConfig {
-            batch: 30,
-            ..config(Duration::from_secs(30))
-        },
-    );
+    let parts = parts_of(&pool, 3, {
+        let mut changed = config(Duration::from_secs(30));
+        changed.batch = 30;
+        changed
+    });
     let (_, seen, runner) = &parts[0];
     let before: i64 = sqlx::query_scalar("SELECT pg_current_xact_id()::text::bigint")
         .fetch_one(&pool)

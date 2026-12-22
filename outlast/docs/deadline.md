@@ -27,6 +27,7 @@ Deadlines stored in PostgreSQL. You schedule and cancel a deadline in your own t
 - `DeadlineWorker::run` takes up to `WorkerConfig::concurrency` due deadlines in one statement and runs them at the same time, with `WorkerConfig::batch` at 1 each in a transaction of its own on a connection of its own. One that fails, leaves or is fenced does not touch the others. It takes the next ones when all of them are done, so a slow handler holds back the rest of its batch. `run_once` takes one.
 - With `WorkerConfig::batch` above 1, `run` takes `concurrency` times `batch` deadlines in one statement and hands each group of up to `batch` to `DeadlineHandler::handle_many`, in one transaction that removes the whole group when it commits. A handler can then do the work of many deadlines in one statement. When `handle_many` returns an error or panics, or a deadline of the group was cancelled or taken over, or stays locked by another transaction for about 60 ms after the group ended, the worker rolls the whole transaction back. Each deadline of the group that it still holds then runs alone with `handle`, one after another on the same connection, so that each commits, retries, fails or leaves on its own; a deadline it no longer holds answers `Outcome::Fenced` and does not run again. The work of a deadline that succeeds alone runs twice, once rolled back, and its calls outside the database happen twice. The delete of a batch skips rows that another transaction holds and tries them again a few times within about 60 ms, so a batch rides out the moment another worker's claim locks its rows, and a caller that cancels deadlines of a running batch never deadlocks with it. Without an override `handle_many` calls `handle` for each deadline in turn, in the one transaction, where they share `now()`, `SET LOCAL` settings and locks.
 - Deadlines run oldest due first, with no other order between them.
+- A kind that begins with `durably-saga:` belongs to a saga. outlast does not refuse it from you: a deadline you schedule with it goes to the worker of that saga, so give no kind of yours such a name.
 - Failed deadlines stay in the table until you run them again with `run_again` or delete them with `cancel`. outlast never does either by itself.
 - A handler must not `cancel` the deadline it runs, nor with `WorkerConfig::batch` above 1 another deadline of its batch. The worker then finds the deadline gone, treats the run as cancelled by someone else, and rolls it back.
 
@@ -80,13 +81,17 @@ async fn run_worker(pool: PgPool, shutdown: impl Future<Output = ()>) {
 
 ## The table
 
-| Column | Meaning |
-| --- | --- |
-| `id` | The `DeadlineId`. |
-| `kind`, `payload` | What `schedule` received. |
-| `due_at` | When the next attempt may start, by the database clock. |
-| `first_due_at` | The time `schedule` set, which a retry does not move. `NULL` in a row written before the column existed, which then counts from `due_at`. |
-| `attempts` | The attempts started so far. |
-| `lease_token`, `lease_until` | The worker that holds the deadline, and until when. |
-| `last_error` | The error of the last failed attempt. |
-| `failed_at` | When the deadline used its last attempt. `NULL` while it can still run. |
+You can read `outlast_deadline`: the names and the types of these columns do not change, and a later release can add more. Only the API writes rows.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | `uuid` | The `DeadlineId`. |
+| `kind` | `text` | What `schedule` received. |
+| `payload` | `jsonb` | What `schedule` received. |
+| `due_at` | `timestamptz` | When the next attempt may start, by the database clock. |
+| `first_due_at` | `timestamptz` | The time `schedule` set, which a retry does not move. `NULL` in a row written before the column existed, which then counts from `due_at`. |
+| `attempts` | `integer` | The attempts started so far. |
+| `lease_token` | `uuid` | The claim of the worker that holds the deadline. Another claim writes another token. |
+| `lease_until` | `timestamptz` | Until when that claim holds it, by the database clock. |
+| `last_error` | `text` | The error of the last failed attempt. |
+| `failed_at` | `timestamptz` | When the deadline used its last attempt. `NULL` while it can still run. |

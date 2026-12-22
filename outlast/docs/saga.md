@@ -164,14 +164,16 @@ With the feature `failpoints` a step stops where a test tells it to, so the test
 
 ## The table
 
-| Column | Meaning |
-| --- | --- |
-| `kind`, `id` | The saga's `KIND` and the instance id. |
-| `state` | The state, as `jsonb`. A Rust enum carries its data in its variant, so the state and its data are one value. |
-| `version` | The number of steps the instance has taken. |
-| `deadline_id` | The id of its pending deadline in `outlast_deadline`, or `NULL`. |
-| `started_at`, `updated_at` | When the instance started and took its last step, by the database clock. |
-| `ended_at` | When it ended. `NULL` while it runs. |
+You can read `outlast_saga`: the names and the types of these columns do not change, and a later release can add more. Only the API writes rows.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `kind`, `id` | `text` | The saga's `KIND` and the instance id. |
+| `state` | `jsonb` | The state. A Rust enum carries its data in its variant, so the state and its data are one value. |
+| `version` | `bigint` | The number of steps the instance has taken. |
+| `deadline_id` | `uuid` | The id of its pending deadline in `outlast_deadline`, or `NULL`. |
+| `started_at`, `updated_at` | `timestamptz` | When the instance started and took its last step, by the database clock. |
+| `ended_at` | `timestamptz` | When it ended. `NULL` while it runs. |
 
 An instance that waits with no deadline, or whose deadline failed, waits until a message arrives. This query lists them:
 

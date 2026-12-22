@@ -84,16 +84,18 @@ async fn follow(pool: &PgPool, mut after: Position) -> Result<Position, sqlx::Er
 
 ## The table
 
-| Column | Meaning |
-| --- | --- |
-| `position` | A number that grows with every event. Second part of the order of `read_all`. |
-| `transaction_id` | The number of the transaction that appended the event, or the number of the event before it in its stream when that is higher. First part of the order of `read_all`. |
-| `stream_kind`, `stream_id` | The stream of the event. |
-| `version` | The place of the event in its stream, from 1. |
-| `event_id` | The identity of the event, unique in the table. |
-| `event_type` | The name of what happened. |
-| `payload` | What happened, as `jsonb`. |
-| `metadata` | What is known about the event and is not part of it, as `jsonb`. |
-| `recorded_at` | When the transaction that appended the event began, by the database clock. |
+You can read `outlast_event`: the names and the types of these columns do not change, and a later release can add more. Only the API writes rows.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `position` | `bigint` | A number that grows with every event. Second part of the order of `read_all`. |
+| `transaction_id` | `bigint` | The number of the transaction that appended the event, or the number of the event before it in its stream when that is higher. First part of the order of `read_all`. |
+| `stream_kind`, `stream_id` | `text` | The stream of the event. |
+| `version` | `bigint` | The place of the event in its stream, from 1. |
+| `event_id` | `uuid` | The identity of the event, unique in the table. |
+| `event_type` | `text` | The name of what happened. |
+| `payload` | `jsonb` | What happened. |
+| `metadata` | `jsonb` | What is known about the event and is not part of it. |
+| `recorded_at` | `timestamptz` | When the transaction that appended the event began, by the database clock. |
 
 A logical copy of the table into another server, such as a dump and restore, keeps the values of `transaction_id` while the new server counts its transactions from the start. Before you append there, make sure its transaction counter is above the highest `transaction_id` of the table, or the new events come before the old ones in `read_all`.

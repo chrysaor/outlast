@@ -7,7 +7,7 @@ Drops messages that a consumer already handled. You call `receive` in the transa
 - `receive` answers `Receipt::First` for a message id that no committed transaction recorded for the consumer, and `Receipt::AlreadyProcessed` otherwise.
 - The record commits and rolls back with your transaction. A rollback leaves the message to be handled again.
 - When two transactions receive the same message at the same time, the second waits for the first. It answers `Receipt::AlreadyProcessed` if the first commits and `Receipt::First` if the first rolls back. One handling commits.
-- Each consumer name keeps its own records, so two consumers in one service can both handle the same message.
+- Each consumer name keeps its own records, so two consumers in one service can both handle the same message. A name that begins with `durably-saga:` belongs to a saga: give no consumer of yours such a name.
 
 ## What it does not guarantee
 
@@ -39,8 +39,10 @@ async fn on_wallet_charged(pool: &PgPool, message_id: Uuid, amount: i64) -> Resu
 
 ## The table
 
-| Column | Meaning |
-| --- | --- |
-| `consumer` | The consumer name that `receive` received. |
-| `message_id` | The message id that `receive` received. |
-| `received_at` | When the record was written, by the database clock. |
+You can read `outlast_inbox`: the names and the types of these columns do not change, and a later release can add more. Only the API writes rows.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `consumer` | `text` | The consumer name that `receive` received. |
+| `message_id` | `uuid` | The message id that `receive` received. |
+| `received_at` | `timestamptz` | When the record was written, by the database clock. |

@@ -128,13 +128,17 @@ With the feature `failpoints` a dispatcher stops where a test tells it to, so th
 
 ## The table
 
-| Column | Meaning |
-| --- | --- |
-| `id` | The order of messages within a key. |
-| `message_id` | The id that `publish` returned. |
-| `key`, `kind`, `payload` | What `publish` received. |
-| `available_at` | When the next attempt may start, by the database clock. |
-| `attempts` | The attempts started so far. |
-| `lease_token`, `lease_until` | The dispatcher that holds the message, and until when. |
-| `last_error` | The error of the last failed attempt. |
-| `published_at` | When `publish` stored the message, which a retry does not move. |
+You can read `outlast_outbox`: the names and the types of these columns do not change, and a later release can add more. Only the API writes rows.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | `bigint` | The order of messages within a key. |
+| `message_id` | `uuid` | The id that `publish` returned. |
+| `key`, `kind` | `text` | What `publish` received. |
+| `payload` | `jsonb` | What `publish` received. |
+| `available_at` | `timestamptz` | When the next attempt may start, by the database clock. |
+| `attempts` | `integer` | The attempts started so far. |
+| `lease_token` | `uuid` | The claim of the dispatcher that holds the message. Another claim writes another token. |
+| `lease_until` | `timestamptz` | Until when that claim holds it, by the database clock. |
+| `last_error` | `text` | The error of the last failed attempt. |
+| `published_at` | `timestamptz` | When `publish` stored the message, which a retry does not move. In a row written before the column existed, when its migration ran. |

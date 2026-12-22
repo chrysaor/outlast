@@ -99,3 +99,21 @@ A read model is never changed in place. Give the new shape new tables and a new 
 ## Watch it
 
 Serve these from `status` as metrics: `lag_events` and `lag`, `applied`, `failures`, and whether `failed_event` is set. Alert when `failed_event` stays set and when `lag` grows. `Runner::panics` counts the panics the runner outlived.
+
+## The table
+
+You can read `outlast_projection`: the names and the types of these columns do not change, and a later release can add more. Only the API writes rows. A projection, a part of one and a relay each have one row.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `name` | `text` | The name the runner was made with, or the name of its part. |
+| `transaction_id` | `bigint` | The first number of the `Position` it is at. |
+| `position` | `bigint` | The second number of that `Position`. |
+| `applied` | `bigint` | The events it applied, or a relay delivered, since the row was created. |
+| `failures` | `bigint` | How often its handler refused an event. It never goes down. |
+| `failed_event` | `uuid` | The event it is stopped at. `NULL` once it moves again. |
+| `last_error` | `text` | The error of the last attempt at that event. `NULL` once it moves again. |
+| `failed_at` | `timestamptz` | When it first stopped at that event, by the database clock. `NULL` once it moves again. |
+| `lease_token` | `uuid` | The runner that holds the projection. `NULL` after `release`. |
+| `lease_until` | `timestamptz` | Until when that runner holds it, by the database clock. `NULL` after `release`. |
+| `updated_at` | `timestamptz` | When a runner last claimed it, moved it or stopped, by the database clock. |

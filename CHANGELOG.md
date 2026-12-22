@@ -12,6 +12,7 @@ This release has the breaks of the API that 1.0 needs, together. The tables, the
 
 - `Message::new`, `Deadline::new` and `Recorded::new` make the value that your `Transport`, `DeadlineHandler`, `Projection` or `Relay` receives, for a test without a database.
 - `Backoff::new`.
+- GUARANTEES.md says what holds while two releases work on one database, with tests that run the last release beside the current code.
 - [ROADMAP.md](ROADMAP.md): what 1.0 will promise, what it needs first, and what a 0.x release may break. From 0.7.0 on, a patch release changes no public signature, raises no version that outlast needs and adds no migration entry.
 
 ### Changed

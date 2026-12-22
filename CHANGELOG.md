@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - outlast builds with Rust 1.94 or newer, the minimum of sqlx 0.9, in place of 1.100. CI runs every test on 1.94.
 
+### Fixed
+
+- The Install section of the README asked for `outlast = "0.6"`, on which its Example does not compile. It asks for 0.7, and a test compares it with the version of the crate.
+
 ## [0.7.0] - 2026-12-23
 
 This release has the breaks of the API that 1.0 needs, together. The tables, the SQL of the migrations and the behavior of the workers do not change.

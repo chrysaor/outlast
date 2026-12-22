@@ -21,7 +21,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install
-      - run: make verify STEPS="fmt english deny semver actionlint gitleaks"
+      - run: make verify STEPS="fmt english deny semver weight actionlint gitleaks"
 
   clippy:
     runs-on: ubuntu-latest

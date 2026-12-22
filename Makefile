@@ -1,5 +1,5 @@
 STEPS ?=
-CHECK_STEPS := fmt clippy test doctest doc deny semver english actionlint gitleaks msrv
+CHECK_STEPS := fmt clippy test doctest doc deny semver weight english actionlint gitleaks msrv
 
 .DEFAULT_GOAL := help
 .PHONY: help verify $(CHECK_STEPS)
@@ -13,6 +13,7 @@ help:
 	@echo "make doc                  cargo doc with warnings as errors"
 	@echo "make deny                 cargo-deny: advisories, bans, licenses and sources"
 	@echo "make semver               cargo-semver-checks: the public API against the last release on crates.io"
+	@echo "make weight               the crates outlast adds to a build with sqlx and tokio, against the most allowed"
 	@echo "make english              no non-ASCII character in a tracked text file"
 	@echo "make actionlint           lint the GitHub workflows"
 	@echo "make gitleaks             scan the whole git history for secrets"

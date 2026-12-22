@@ -82,6 +82,31 @@ async fn the_readme_names_every_table_that_the_migrations_create() {
     }
 }
 
+#[tokio::test]
+async fn the_migrations_create_only_tables_with_their_columns_and_indexes() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let others: Vec<String> = sqlx::query_scalar(
+        "WITH made AS ( \
+             SELECT 'relation ' || relname AS what, oid FROM pg_class WHERE relkind NOT IN ('r', 'i', 't') \
+                 AND NOT EXISTS (SELECT 1 FROM pg_depend \
+                                 WHERE classid = 'pg_class'::regclass AND objid = pg_class.oid AND deptype = 'i') \
+             UNION ALL SELECT 'routine ' || proname, oid FROM pg_proc \
+             UNION ALL SELECT 'trigger ' || tgname, oid FROM pg_trigger WHERE NOT tgisinternal \
+             UNION ALL SELECT 'event trigger ' || evtname, oid FROM pg_event_trigger \
+             UNION ALL SELECT 'extension ' || extname, oid FROM pg_extension \
+             UNION ALL SELECT 'schema ' || nspname, oid FROM pg_namespace \
+             UNION ALL SELECT 'rule ' || rulename, oid FROM pg_rewrite \
+             UNION ALL SELECT 'policy ' || polname, oid FROM pg_policy \
+             UNION ALL SELECT 'type ' || typname, oid FROM pg_type WHERE typtype <> 'c' AND typcategory <> 'A' \
+         ) SELECT what FROM made WHERE oid >= 16384 ORDER BY what",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(others, Vec::<String>::new());
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }

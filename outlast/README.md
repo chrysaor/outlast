@@ -43,7 +43,7 @@ The deadlines were analyzed before each run: [LIMITS.md](https://github.com/chry
 
 ```toml
 [dependencies]
-outlast = "0.6"
+outlast = "0.7"
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 ```
@@ -51,7 +51,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 Every part is on by default. To take only some of them:
 
 ```toml
-outlast = { version = "0.6", default-features = false, features = ["outbox", "inbox"] }
+outlast = { version = "0.7", default-features = false, features = ["outbox", "inbox"] }
 ```
 
 ## Example

@@ -28,18 +28,30 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - id: changed
+        run: scripts/changed.sh | tee -a "$GITHUB_OUTPUT"
       - run: rustup toolchain install
-      - run: make verify STEPS="clippy doc"
+      - run: make verify STEPS=clippy
+        if: steps.changed.outputs.code != 'false'
+      - run: make verify STEPS=doc
 
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - id: changed
+        run: scripts/changed.sh | tee -a "$GITHUB_OUTPUT"
       - run: rustup toolchain install
-      - run: make verify STEPS="test doctest"
+      - run: make verify STEPS=test
+        if: steps.changed.outputs.code != 'false'
+      - run: make verify STEPS=documents
+        if: steps.changed.outputs.code == 'false'
+      - run: make verify STEPS=doctest
 
   postgres:
     runs-on: ubuntu-latest
@@ -61,18 +73,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - id: changed
+        run: scripts/changed.sh | tee -a "$GITHUB_OUTPUT"
       - run: rustup toolchain install
+        if: steps.changed.outputs.code != 'false'
       - run: docker pull "postgres:$OUTLAST_POSTGRES"
+        if: steps.changed.outputs.code != 'false'
       - run: make verify STEPS=test
+        if: steps.changed.outputs.code != 'false'
 
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - id: changed
+        run: scripts/changed.sh | tee -a "$GITHUB_OUTPUT"
       - run: make verify STEPS=msrv
+        if: steps.changed.outputs.code != 'false'
 
   adoption:
     runs-on: ubuntu-latest
@@ -81,6 +103,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - id: changed
+        run: scripts/changed.sh | tee -a "$GITHUB_OUTPUT"
       - run: rustup toolchain install
+        if: steps.changed.outputs.readme != 'false'
       - run: make verify STEPS=adoption
+        if: steps.changed.outputs.readme != 'false'

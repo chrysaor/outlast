@@ -49,6 +49,11 @@ step_test() {
   cargo test --locked --workspace --all-features --all-targets
 }
 
+step_documents() {
+  docker_host
+  cargo test --locked --manifest-path outlast/Cargo.toml --all-features --test readme --test documents --test releases
+}
+
 step_doctest() {
   cargo test --locked --workspace --all-features --doc
 }

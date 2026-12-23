@@ -186,8 +186,16 @@ step_msrv() {
   cargo "+$msrv" test --locked --workspace --all-features
 }
 
-seconds_since() {
-  perl -MTime::HiRes=time -e 'printf "%.1f", time - $ARGV[0]' "$1"
+middle() {
+  tr ' ' '\n' <<<"$1" | sort -n | awk '{ at[NR] = $1 } END { printf "%.1f | %.1f to %.1f", at[int((NR + 1) / 2)], at[1], at[NR] }'
+}
+
+clean_build() {
+  local start
+  rm -rf "$1/target"
+  start=$(now)
+  CARGO_TARGET_DIR=$1/target cargo build --quiet --manifest-path "$1/Cargo.toml" || return
+  perl -e 'printf "%.1f", $ARGV[0] - $ARGV[1]' "$(now)" "$start"
 }
 
 now() {
@@ -221,11 +229,11 @@ first_message() {
 }
 
 adopt() {
-  local dir=$1 dependencies start without with first ran port attempt
+  local dir=$1 dependencies start without= with= first ran port attempt round order crate took
   dependencies=$(installed)
   [ "$(grep -c . <<<"$dependencies")" -le 3 ] || { echo "adoption: the Install section asks for more than 3 lines" >&2; return 1; }
   new_crate "$dir/without" "$(grep -v '^outlast = ' <<<"$dependencies")" &&
-    echo 'fn main() {}' >"$dir/without/src/main.rs" || return
+    echo 'use {sqlx as _, tokio as _}; fn main() {}' >"$dir/without/src/main.rs" || return
   new_crate "$dir/with" "$dependencies"$'\n\n[patch.crates-io]\n'"outlast = { path = \"$root/outlast\" }" &&
     awk '/^## / { found = ($0 == "## Example") } found && /^```$/ { exit } found && code { print } found && /^```rust$/ { code = 1 }' README.md >"$dir/with/src/main.rs" || return
   cargo fetch --quiet --manifest-path "$dir/with/Cargo.toml" &&
@@ -243,20 +251,23 @@ adopt() {
     sleep 1
   done
 
+  for round in $(seq "${ROUNDS:-1}"); do
+    order="without with"
+    [ $((round % 2)) -eq 1 ] || order="with without"
+    for crate in $order; do
+      took=$(clean_build "$dir/$crate") || return
+      if [ "$crate" = with ]; then with="${with:+$with }$took"; else without="${without:+$without }$took"; fi
+    done
+  done
   start=$(now)
-  CARGO_TARGET_DIR=$dir/without/target cargo build --quiet --manifest-path "$dir/without/Cargo.toml" || return
-  without=$(seconds_since "$start")
-  start=$(now)
-  CARGO_TARGET_DIR=$dir/with/target cargo build --quiet --manifest-path "$dir/with/Cargo.toml" || return
-  with=$(seconds_since "$start")
   first_message "$dir/with" "postgres://postgres:postgres@127.0.0.1:$port/postgres" || return
   ran=$(perl -e 'printf "%.1f", $ARGV[0] - $ARGV[1]' "$first" "$start")
 
-  { echo "| What | Seconds |"
-    echo "| --- | --- |"
-    echo "| Clean build with sqlx and tokio | $without |"
-    echo "| Clean build with outlast too | $with |"
-    echo "| From the start of that build to the first message | $ran |"
+  { echo "| Seconds, over ${ROUNDS:-1} clean builds of each | Median | Range |"
+    echo "| --- | --- | --- |"
+    echo "| Build with sqlx and tokio | $(middle "$without") |"
+    echo "| Build with outlast too | $(middle "$with") |"
+    echo "| From the start of the program to the first message, once | $ran | |"
   } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 

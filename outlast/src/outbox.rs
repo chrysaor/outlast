@@ -616,14 +616,14 @@ impl<T: Transport> Dispatcher<T> {
         let mut stopping = false;
         let mut waits = false;
         loop {
-            let mut woken = false;
+            let mut polls = false;
             if waits {
                 tokio::select! {
                     biased;
                     () = &mut shutdown, if !stopping => stopping = true,
                     Some(done) = sending.next() => finished.extend(done),
-                    () = self.wake.0.notified(), if !stopping => woken = true,
-                    () = tokio::time::sleep(self.config.poll_interval) => {}
+                    () = self.wake.0.notified(), if !stopping => {}
+                    () = tokio::time::sleep(self.config.poll_interval) => polls = true,
                 }
             }
             if !stopping && shutdown.as_mut().now_or_never().is_some() {
@@ -637,7 +637,7 @@ impl<T: Transport> Dispatcher<T> {
             } else {
                 concurrency - sending.len()
             };
-            let idle = !woken && sending.is_empty() && finished.is_empty();
+            let idle = polls && sending.is_empty() && finished.is_empty();
             let mut meanwhile = Vec::new();
             let stored = {
                 let mut storing = pin!(self.panics.caught(self.round(&finished, free, idle)));

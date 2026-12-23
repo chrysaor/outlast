@@ -179,7 +179,7 @@ step_msrv() {
   rustup toolchain install "$msrv" --profile minimal --no-self-update &&
     cargo "+$msrv" check --locked --workspace --all-features || return
   docker_host
-  cargo "+$msrv" test --locked --workspace --all-features --ignore-rust-version
+  cargo "+$msrv" test --locked --workspace --all-features
 }
 
 steps=("$@")

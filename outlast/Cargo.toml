@@ -130,3 +130,7 @@ required-features = ["saga", "projection"]
 [[test]]
 name = "releases"
 required-features = ["saga", "projection"]
+
+[[test]]
+name = "statements"
+required-features = ["saga", "projection"]

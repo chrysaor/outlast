@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- GUARANTEES.md says how many statements each call sends in your transaction, counted by the server.
+
+### Fixed
+
+- LIMITS.md said that a worker with nothing to do sends one query for each poll. A dispatcher sends four statements and a runner three.
+
 ## [0.7.1] - 2026-12-23
 
 No call, no table and no SQL changes: `cargo update` is all it asks for.

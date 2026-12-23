@@ -114,7 +114,7 @@ Fixes go into the newest release. For six months after a new major, the newest r
 
 ## Convenient and light
 
-Each row is something a user feels. The numbers of today were read or counted on 0.6.4, on 2026-12-23, and a row says where nothing was measured. A check that does not exist yet is what 1.0 needs. These exist: the steps `weight` and `adoption`, and the tests of the migrations and of the length of the Example.
+Each row is something a user feels. The numbers of today were read or counted on 0.6.4, on 2026-12-23, and a row says where nothing was measured. A check that does not exist yet is what 1.0 needs. These exist: the steps `weight` and `adoption`, and the tests of the migrations, of the length of the Example and of the statements sent.
 
 | What a user feels | 0.6.4 | For 1.0 | The check |
 | --- | --- | --- | --- |
@@ -128,8 +128,8 @@ Each row is something a user feels. The numbers of today were read or counted on
 | Time that outlast adds to a clean build | Not measured | A number from the CI runner for each release, in [outlast-bench](outlast-bench/README.md#adoption) | The job `adoption` builds the crate with and without outlast |
 | Settings you must choose before a worker runs | None: each of the 4 configs has a `Default`, and every example runs on it | None | The examples, which CI runs |
 | Releases of Rust that build sqlx 0.9 and not outlast, by their `rust-version` | 6: 1.94 to 1.99 | None | The `msrv` step |
-| Statements that a call sends in your transaction | Written and tested for `events::append`: 1 for one event, 3 for several | Written and tested for every call that writes in your transaction | A row of GUARANTEES.md for each |
-| Queries of a worker with nothing to do, at the defaults | About 10 a second for a dispatcher and for a deadline worker, 1 a second for a runner. Read from the defaults, not measured | Measured, and LIMITS.md says the same as the code | A test counts them |
+| Statements that a call sends in your transaction | Written and tested for `events::append`: 1 for one event, 3 for several | Written and tested for every call that writes in your transaction | [The statements a call sends](outlast/GUARANTEES.md#the-statements-a-call-sends), with `tests/statements.rs` |
+| Statements of a worker with nothing to do, at the defaults | About 40 a second for a dispatcher, 10 for a deadline worker and 3 for a runner, counted by the server | Measured, and LIMITS.md says the same as the code | `a_worker_with_nothing_to_do_sends_the_same_few_statements_at_each_poll` in `outlast/tests/statements.rs` |
 | What an upgrade inside a major asks of you | Nothing is promised | `cargo update` | The semver step and the test of two releases on one database |
 
 Where the best players stand on the first rows, read from their own documents on 2026-12-23:

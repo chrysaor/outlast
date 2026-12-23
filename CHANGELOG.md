@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-23
+
+No call, no table and no SQL changes: `cargo update` is all it asks for.
+
 ### Added
 
 - The page of projections describes `outlast_projection`, and the page of each part gives the type of every column. GUARANTEES.md lists the names that outlast stores and sends. The pages of the inbox and of deadlines say that a name of yours must not begin with `durably-saga:`.
@@ -186,7 +190,8 @@ This release has the breaks of the API that 1.0 needs, together. The tables, the
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/chrysaor/outlast/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/chrysaor/outlast/compare/v0.6.4...v0.7.0
 [0.6.4]: https://github.com/chrysaor/outlast/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/chrysaor/outlast/compare/v0.6.2...v0.6.3

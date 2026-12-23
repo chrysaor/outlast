@@ -7,7 +7,6 @@ use std::future::Future;
 use std::time::Duration;
 
 use crate::deadline::{Deadline, DeadlineHandler, DeadlineId, Leave};
-use crate::inbox::Receipt;
 pub use crate::worker::BoxError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -301,14 +300,12 @@ pub async fn deliver<S: Saga>(
     message: &S::Message,
 ) -> Result<Delivery, Error> {
     let conn: &mut PgConnection = tx;
-    if crate::inbox::receive(&mut *conn, &scoped::<S>(), message_id).await?
-        == Receipt::AlreadyProcessed
-    {
-        return Ok(Delivery::Duplicate);
-    }
     let id = saga.id(message);
+    let Some(mut instance) = receive(conn, &scoped::<S>(), message_id, S::KIND, &id).await? else {
+        return Ok(Delivery::Duplicate);
+    };
     loop {
-        if let Some(instance) = lock(conn, S::KIND, &id).await? {
+        if let Some(instance) = instance {
             if instance.ended {
                 return Ok(Delivery::Ended);
             }
@@ -318,12 +315,17 @@ pub async fn deliver<S: Saga>(
             return Ok(Delivery::Handled);
         }
         let Some(step) = saga.start(message) else {
-            return Ok(Delivery::NotStarted);
+            instance = lock(conn, S::KIND, &id).await?;
+            if instance.is_none() {
+                return Ok(Delivery::NotStarted);
+            }
+            continue;
         };
         if claim(conn, S::KIND, &id).await? {
             apply(conn, saga, &id, None, None, step).await?;
             return Ok(Delivery::Started);
         }
+        instance = lock(conn, S::KIND, &id).await?;
     }
 }
 
@@ -422,6 +424,39 @@ struct Instance {
     state: Value,
     deadline: Option<DeadlineId>,
     ended: bool,
+}
+
+async fn receive(
+    conn: &mut PgConnection,
+    consumer: &str,
+    message_id: Uuid,
+    kind: &str,
+    id: &str,
+) -> Result<Option<Option<Instance>>, Error> {
+    let (first, state, deadline, ended): (bool, Option<Value>, Option<Uuid>, Option<bool>) =
+        sqlx::query_as(
+            "WITH received AS ( \
+                 INSERT INTO outlast_inbox (consumer, message_id) VALUES ($1, $2) \
+                 ON CONFLICT DO NOTHING RETURNING 1), \
+             instance AS ( \
+                 SELECT state, deadline_id, ended_at IS NOT NULL AS ended FROM outlast_saga \
+                 WHERE kind = $3 AND id = $4 AND EXISTS (SELECT 1 FROM received) FOR UPDATE) \
+             SELECT EXISTS (SELECT 1 FROM received), state, deadline_id, ended \
+             FROM (SELECT 1) AS always LEFT JOIN instance ON true",
+        )
+        .bind(consumer)
+        .bind(message_id)
+        .bind(kind)
+        .bind(id)
+        .fetch_one(conn)
+        .await?;
+    Ok(first.then(|| {
+        state.map(|state| Instance {
+            state,
+            deadline: deadline.map(DeadlineId),
+            ended: ended.unwrap_or_default(),
+        })
+    }))
 }
 
 async fn lock(conn: &mut PgConnection, kind: &str, id: &str) -> Result<Option<Instance>, Error> {

@@ -11,7 +11,7 @@ cargo test --workspace --all-features --all-targets
 cargo test --workspace --all-features --doc
 ```
 
-`make verify` runs every check: formatting, clippy with every warning an error, the tests, the documentation tests, `cargo doc` with warnings as errors, cargo-deny, cargo-semver-checks, the number of crates that outlast adds to a build, the check that text files are ASCII, actionlint, gitleaks a build and every test on the minimum Rust version, and a new crate that takes the Install section and the Example of the README as they are and must send its first message. `make verify STEPS="fmt clippy"` runs a subset, and `make` alone lists the steps.
+`make verify` runs every check: formatting, clippy with every warning an error, the tests, the documentation tests, `cargo doc` with warnings as errors, cargo-deny, cargo-semver-checks, the number of crates that outlast adds to a build, the check that text files are ASCII, actionlint, gitleaks a build and every test on the minimum Rust version, and a new crate that takes the Install section and the Example of the README as they are and must send its first message. `make verify STEPS="fmt clippy"` runs a subset, and `make` alone lists the steps. CI skips the full tests for a pull request that changes only `.md` files and `assets/`, and runs `make verify STEPS="documents doctest doc"` and the checks of the `checks` job.
 
 The fault tests stop a process at a named place. They need the `failpoints` feature:
 

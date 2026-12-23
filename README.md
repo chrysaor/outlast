@@ -1,10 +1,19 @@
 <p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/logo.svg" alt="outlast" width="300"></p>
 
+<p align="center">
+<a href="https://crates.io/crates/outlast"><img src="https://img.shields.io/crates/v/outlast?color=087f5b" alt="crates.io"></a>
+<a href="https://docs.rs/outlast"><img src="https://img.shields.io/docsrs/outlast?color=087f5b" alt="docs.rs"></a>
+<a href="https://github.com/chrysaor/outlast/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/chrysaor/outlast/ci.yml?branch=main&label=CI" alt="CI"></a>
+<img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-868e96" alt="MIT OR Apache-2.0">
+</p>
+
 # outlast
 
 outlast is a Rust library for the transactional outbox, the inbox, deadlines, sagas and an event store, on PostgreSQL. It is for services that run as several processes that can stop at any time. Every write that you start runs in your own transaction, so it commits or rolls back with your data. Workers in any number of processes take rows with `FOR UPDATE SKIP LOCKED` and a lease, and the database clock decides every time. It runs on `sqlx` and `tokio`, with no server of its own and no message broker.
 
 outlast began with one rule: a process that dies in the middle of work must never leave you guessing. Every piece of work is a row you can see, and a crash only delays it: another worker takes it again after its lease, until it is done or you decide how it ends.
+
+<p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/how-it-works.svg" alt="Your service commits its data and a message in one transaction in PostgreSQL. Worker A takes the message under a lease and stops. The row is still there, so when the lease ends worker B takes it and sends it to your broker." width="860"></p>
 
 outlast stands on the transactional outbox pattern and on Pat Helland's *Life beyond Distributed Transactions*. It brings to Rust what NServiceBus and MassTransit give .NET, and what Oban and River showed about PostgreSQL as a queue: in your own transaction, with no broker.
 
@@ -26,6 +35,8 @@ Every part relies on one PostgreSQL database and on the transaction you pass. A 
 ## Performance
 
 Measured against [pgmq](https://github.com/pgmq/pgmq) 1.13.2 under the same load, each on a new PostgreSQL 18.7 server on a GitHub runner with 4 CPUs. The latency of a message runs from `publish` to `Transport::send`, and that of a deadline from its due time to the write of its handler.
+
+<p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/latency.svg" alt="p99 latency of outlast and pgmq under three of the loads in the table below" width="860"></p>
 
 | Load | outlast | pgmq |
 | --- | --- | --- |

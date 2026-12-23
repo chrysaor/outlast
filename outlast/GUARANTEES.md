@@ -160,6 +160,16 @@ The paths of the tests are relative to the `outlast` directory of the repository
 | A part whose runner stopped is taken over by another runner, which goes on from its position | The lease of the part | `tests/projection.rs`: `a_part_whose_runner_stopped_is_taken_over_by_another_runner_which_goes_on_from_its_position` |
 | A part passes the events of other parts without a transaction for each | The position moves past them in the transaction of the next event it applies, or in one statement at the end of the read | `tests/projection.rs`: `a_part_passes_the_events_of_other_parts_without_a_transaction_for_each` |
 
+## The statements a call sends
+
+At most this many statements reach the server for a call in your transaction, counted by the server with `pg_stat_statements`. Your own `BEGIN` and `COMMIT` are not in the numbers, and neither is what your effects send.
+
+| Guarantee | Relies on | Test |
+| --- | --- | --- |
+| One statement for `outbox::publish`, `outbox::cancel`, `inbox::receive`, `inbox::forget`, `deadline::schedule`, `deadline::run_again`, `deadline::cancel` and `projection::remove` | Each is one statement | `tests/statements.rs`: `each_call_of_the_outbox_the_inbox_and_deadlines_sends_one_statement` |
+| `saga::deliver` sends four statements for a message that starts an instance and three for one that an instance handles, and one more for each command, for a deadline it sets and for a pending deadline it cancels. A repeat takes one, and a message for an instance that has not started or has ended takes two. `saga::forget_ended` takes two. When another transaction starts the same instance at the same time, the loser sends two more | The inbox, the lock of the instance and its update are one statement each | `tests/statements.rs`: `a_step_of_a_saga_sends_three_statements_and_one_for_each_thing_it_asks_for` |
+| `events::append` sends one statement for one event and three for several. An append that lost its place to another one sends more | A savepoint around the insert of a batch | `tests/statements.rs`: `the_server_receives_one_statement_for_an_append_of_one_event_and_three_for_several` |
+
 ## The worker loop
 
 | Guarantee | Relies on | Test |

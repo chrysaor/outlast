@@ -548,12 +548,24 @@ async fn main() {
     let pool = db.pool().await;
     sqlx::raw_sql(TABLES).execute(&pool).await.unwrap();
 
-    print("inbox", "none", "msg", &inbox_run(&pool, false).await);
-    print("inbox", "outlast", "msg", &inbox_run(&pool, true).await);
-    print("inbox", "hand-sql", "msg", &inbox_hand(&pool).await);
-
-    print("saga", "outlast", "step", &saga_run(&pool).await);
-    print("saga", "hand-sql", "step", &saga_hand(&pool).await);
+    let chosen = std::env::var("PARTS").ok();
+    let runs = |part: &str| {
+        chosen
+            .as_deref()
+            .is_none_or(|c| c.split(',').any(|name| name == part))
+    };
+    if runs("inbox") {
+        print("inbox", "none", "msg", &inbox_run(&pool, false).await);
+        print("inbox", "outlast", "msg", &inbox_run(&pool, true).await);
+        print("inbox", "hand-sql", "msg", &inbox_hand(&pool).await);
+    }
+    if runs("saga") {
+        print("saga", "outlast", "step", &saga_run(&pool).await);
+        print("saga", "hand-sql", "step", &saga_hand(&pool).await);
+    }
+    if !runs("events") {
+        return;
+    }
 
     print("append-1", "outlast", "append", &append_run(&pool, 1).await);
     print(

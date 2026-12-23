@@ -10,6 +10,8 @@ A fix goes into a new release, and the advisory is published with it on GitHub. 
 
 Only the newest release gets fixes. outlast is before 1.0, so a fix may come in a release that changes the API. [CHANGELOG.md](CHANGELOG.md) says what changes.
 
+From 1.0 on, fixes go into the newest release, and for six months after a new major the newest release of the major before gets them too, for a vulnerability and for a bug that loses or repeats work. [ROADMAP.md](ROADMAP.md#releases-of-outlast) has the whole rule.
+
 ## What counts
 
 outlast is a library inside your service. It runs SQL on the connections you pass and takes no input from a network of its own. A vulnerability is a way for someone who does not control your code or your database to make outlast:

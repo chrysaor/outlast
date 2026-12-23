@@ -193,21 +193,21 @@ impl Saga for Trip {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_step_of_a_saga_sends_three_statements_and_one_for_each_thing_it_asks_for() {
+async fn a_step_of_a_saga_sends_two_statements_and_one_for_each_thing_it_asks_for() {
     let (_db, pool) = counting().await;
     let mut tx = pool.begin().await.unwrap();
     let repeated = Uuid::new_v4();
     let steps = [
         (Uuid::new_v4(), Signal::Rest, Delivery::NotStarted, 2),
-        (repeated, Signal::Start, Delivery::Started, 4),
+        (repeated, Signal::Start, Delivery::Started, 3),
         (repeated, Signal::Start, Delivery::Duplicate, 1),
-        (Uuid::new_v4(), Signal::Start, Delivery::Handled, 3),
-        (Uuid::new_v4(), Signal::Command, Delivery::Handled, 4),
+        (Uuid::new_v4(), Signal::Start, Delivery::Handled, 2),
+        (Uuid::new_v4(), Signal::Command, Delivery::Handled, 3),
+        (Uuid::new_v4(), Signal::Remind, Delivery::Handled, 3),
         (Uuid::new_v4(), Signal::Remind, Delivery::Handled, 4),
-        (Uuid::new_v4(), Signal::Remind, Delivery::Handled, 5),
-        (Uuid::new_v4(), Signal::Rest, Delivery::Handled, 4),
-        (Uuid::new_v4(), Signal::End, Delivery::Handled, 3),
-        (Uuid::new_v4(), Signal::Rest, Delivery::Ended, 2),
+        (Uuid::new_v4(), Signal::Rest, Delivery::Handled, 3),
+        (Uuid::new_v4(), Signal::End, Delivery::Handled, 2),
+        (Uuid::new_v4(), Signal::Rest, Delivery::Ended, 1),
     ];
     for (at, (id, signal, answer, statements)) in steps.into_iter().enumerate() {
         let (delivered, sent) = sent_by(&pool, deliver(&mut tx, &Trip, id, &signal)).await;

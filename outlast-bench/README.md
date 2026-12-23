@@ -97,7 +97,13 @@ Run [50222594721](https://github.com/chrysaor/outlast/actions/runs/50222594721) 
 | catch-up, each event | 1,104 events/s | | A transaction and a position write for each event |
 | live, poll 50 ms | p50 28 ms, p99 54 ms | | Half the poll on average, as a poll gives |
 
-A step of a saga was measured later, in run [51392812741](https://github.com/chrysaor/outlast/actions/runs/51392812741) on 2026-12-24: 3,327/s, p99 3.64 ms, against 4,492/s, p99 2.60 ms, of the hand-written SQL, 1.35x. outlast sends five statements for it, one for each thing it writes and one for the lock.
+A step of a saga was measured later, in run [51392812741](https://github.com/chrysaor/outlast/actions/runs/51392812741) on 2026-12-24: 3,327/s, p99 3.64 ms, against 4,492/s, p99 2.60 ms, of the hand-written SQL, 1.35x. outlast sent five statements for it, one for each thing it writes and one for the lock. It sends four now, with the message and the lock in one. Run [51399184306](https://github.com/chrysaor/outlast/actions/runs/51399184306) ran both forms in turns, eight rounds for each delay that `tc netem` added on the way to the database, and these are the medians of p50. The saving is a round trip, so it needs a database that is a network away:
+
+| Delay added | Five statements | Four statements |
+| --- | --- | --- |
+| None, the database on the same machine | 2.51 ms | 2.71 ms |
+| 0.3 ms | 4.59 ms | 4.38 ms |
+| 1 ms | 10.84 ms | 9.80 ms |
 
 Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
 

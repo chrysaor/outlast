@@ -1070,3 +1070,32 @@ async fn a_message_that_durably_0_1_0_recorded_for_a_saga_is_a_duplicate_and_a_d
     assert!(ran.is_some(), "the deadline of 0.1.0 was not run");
     assert!(saga(&pool, "tally", "t2").await.unwrap().ended);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_waited_for_its_repeat_sees_the_instance_that_began_meanwhile() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let counter = Counter::new("worker");
+    let message = Uuid::new_v4();
+    let mut first = pool.begin().await.unwrap();
+    let before_it_began = deliver(&mut first, &counter, message, &Note::Add("t1", 5))
+        .await
+        .unwrap();
+    let again = tokio::spawn({
+        let (pool, counter) = (pool.clone(), counter.clone());
+        async move { sent_as(&pool, &counter, message, Note::Add("t1", 5)).await }
+    });
+    someone_waits_for_a_lock(&pool).await;
+
+    took(&pool, &counter, Note::Open("t1")).await;
+    first.rollback().await.unwrap();
+    let delivery = within("the repeat to end", again).await.unwrap();
+
+    assert_eq!(before_it_began, Delivery::NotStarted);
+    assert_eq!(delivery, Delivery::Handled);
+    assert_eq!(tally(&pool).await.state, json!({"Counting": {"total": 5}}));
+}
+
+async fn sent_as(pool: &PgPool, saga: &Counter, message_id: Uuid, note: Note) -> Delivery {
+    send(pool, saga, message_id, note).await.unwrap()
+}

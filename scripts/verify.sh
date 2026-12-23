@@ -14,6 +14,8 @@ SEMVER_CHECKS_VERSION=0.52.0
 POSTGRES_IMAGE=postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
 FEATURE_SETS=("" outbox inbox deadline saga events projection)
 WEIGHTS=(all:6 outbox:6 inbox:1 deadline:6 saga:6 events:6 projection:6)
+MOST_BUILD_RATIO=1.30
+MOST_SECONDS_TO_FIRST_MESSAGE=2
 ALL_STEPS=(fmt clippy test doctest doc deny semver weight english actionlint gitleaks msrv adoption)
 
 pull_image() {
@@ -195,6 +197,10 @@ middle() {
   tr ' ' '\n' <<<"$1" | sort -n | awk '{ at[NR] = $1 } END { printf "%.1f | %.1f to %.1f", at[int((NR + 1) / 2)], at[1], at[NR] }'
 }
 
+least() {
+  tr ' ' '\n' <<<"$1" | sort -n | head -n 1
+}
+
 clean_build() {
   local start
   rm -rf "$1/target"
@@ -234,7 +240,7 @@ first_message() {
 }
 
 adopt() {
-  local dir=$1 dependencies start without= with= first ran port attempt round order crate took
+  local dir=$1 dependencies start without= with= first ran port attempt round order crate took ratio
   dependencies=$(installed)
   [ "$(grep -c . <<<"$dependencies")" -le 3 ] || { echo "adoption: the Install section asks for more than 3 lines" >&2; return 1; }
   new_crate "$dir/without" "$(grep -v '^outlast = ' <<<"$dependencies")" &&
@@ -274,6 +280,14 @@ adopt() {
     echo "| Build with outlast too | $(middle "$with") |"
     echo "| From the start of the program to the first message, once | $ran | |"
   } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  perl -e 'exit($ARGV[0] > $ARGV[1])' "$ran" "$MOST_SECONDS_TO_FIRST_MESSAGE" ||
+    { echo "adoption: the first message took $ran s, more than $MOST_SECONDS_TO_FIRST_MESSAGE s after the start of the program" >&2; return 1; }
+  [ "${ROUNDS:-1}" -ge 3 ] || return 0
+  ratio=$(perl -e 'printf "%.2f", $ARGV[0] / $ARGV[1]' "$(least "$with")" "$(least "$without")")
+  echo "adoption: the fastest build with outlast takes $ratio times the fastest without it, at most $MOST_BUILD_RATIO"
+  perl -e 'exit($ARGV[0] > $ARGV[1])' "$ratio" "$MOST_BUILD_RATIO" ||
+    { echo "adoption: outlast adds more to a clean build than the budget allows" >&2; return 1; }
 }
 
 step_adoption() {

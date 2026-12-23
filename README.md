@@ -174,7 +174,9 @@ The default features are `outbox`, `inbox`, `deadline`, `saga`, `events` and `pr
 
 - Rust 1.94 or newer.
 - PostgreSQL 15 or newer. CI runs every test on PostgreSQL 15, 16, 17, 18 and 19.
-- A `tokio` runtime and an `sqlx` `PgPool`.
+- A `tokio` runtime and an `sqlx` 0.9 `PgPool`.
+
+outlast is before 1.0. A patch release changes no public signature, raises none of these versions and adds no migration. A minor release may do so, and [CHANGELOG.md](https://github.com/chrysaor/outlast/blob/main/CHANGELOG.md) says what to change in your code. [ROADMAP.md](https://github.com/chrysaor/outlast/blob/main/ROADMAP.md) says what 1.0 promises about the API, the tables, Rust, PostgreSQL and sqlx, and what is left before it.
 
 ## Run the examples
 

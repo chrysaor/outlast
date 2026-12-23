@@ -143,7 +143,7 @@ KurrentDB appends faster with a client that sets `TCP_NODELAY`: 1.4 to 1.9 times
 
 ## Adoption
 
-The job `adoption` of CI makes a new crate from the Install section and the Example of the README, with the outlast of the repository, and runs it against a new PostgreSQL. `ROUNDS=3 make verify STEPS=adoption` does the same here. It builds the crate with and without outlast, each from nothing with the crates downloaded, in turns, and prints the median. Compare only builds of one run: over three runs of the job with one build of each, the build with outlast took 15.2 to 21.0 s, on different runners.
+The job `adoption` of CI makes a new crate from the Install section and the Example of the README, with the outlast of the repository, and runs it against a new PostgreSQL. `ROUNDS=3 make verify STEPS=adoption` does the same here. It builds the crate with and without outlast, each from nothing with the crates downloaded, in turns, and prints the median. With three rounds or more it fails when the fastest build with outlast takes more than 1.3 times the fastest without it, and at any number of rounds when the first message comes later than 2 s after the start of the program. Compare only builds of one run: over three runs of the job with one build of each, the build with outlast took 15.2 to 21.0 s, on different runners.
 
 | Code | Date | Build with sqlx and tokio | With outlast too | outlast adds | To the first message, that build included |
 | --- | --- | --- | --- | --- | --- |

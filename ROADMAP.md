@@ -163,6 +163,7 @@ Each row is done when its check passes in CI.
 | Each number has its benchmark | Issue 12 is closed, or what is left of it is a line of LIMITS.md | Done: issue 12 is closed |
 | The rules are where a user looks | The Requirements of the README and "Supported versions" of SECURITY.md say what this page says, and link it | Done |
 | Every row of [Convenient and light](#convenient-and-light) | Its check passes | Done: each row names its check, and CI runs them |
+| A service has used it | A service outside this repository has run on 0.7.0 or later in production for a month, and nothing it met needs a break of the API. A break starts the month again | Open |
 | 1.0.0 is a release candidate that nothing was changed in | `cargo semver-checks` and the diff of `outlast/migrations` show no change between the last candidate and 1.0.0 | Open: there is no candidate yet |
 
 ## After 1.0

@@ -164,11 +164,10 @@ The two take about the same time to a first message. outlast gives more for it, 
 
 ## Results
 
-The numbers in the Performance section of the [README](../README.md) come from these runs of the Bench workflow, on `ubuntu-latest` with 4 CPUs and the image of `outlast-testkit`, PostgreSQL 18.7, on 2026-12-15:
+The numbers in the Performance section of the [README](../README.md) come from these runs of the Bench workflow, on `ubuntu-latest` with 4 CPUs and the image of `outlast-testkit`, PostgreSQL 18.7, on 2026-12-15 and, for the first, 2026-12-23:
 
 | Run | Inputs | Numbers |
 | --- | --- | --- |
-| [49610552805](https://github.com/chrysaor/outlast/actions/runs/49610552805) | `compare`, load `burst`, 1 round | Publishes a second and p99 of outlast-poll-100, outlast-notify and pgmq |
-| [49610571899](https://github.com/chrysaor/outlast/actions/runs/49610571899) | `compare`, load `trickle`, 1 round | p99 of outlast-notify and pgmq |
+| [51365690120](https://github.com/chrysaor/outlast/actions/runs/51365690120) | `compare`, loads `trickle` and `burst`, 10 rounds, in turns with the change of pull request #88 | Median publishes a second and p99 of outlast-poll-100 and outlast-notify, the lines that begin with `old`: the code of 0.7.1. outlast-notify polls every 500 ms |
 | [49607833701](https://github.com/chrysaor/outlast/actions/runs/49607833701) | `deadlines`, load `backlog`, 3 rounds | Median p99 of outlast-2 and pgmq |
 | [49602656653](https://github.com/chrysaor/outlast/actions/runs/49602656653) | `deadlines`, load `wave`, `analyze`, 3 rounds | Median p99 of outlast-2c4b16, pgmq-c4, outlast-2b16 and pgmq |

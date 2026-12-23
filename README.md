@@ -36,11 +36,14 @@ Every part relies on one PostgreSQL database and on the transaction you pass. A 
 
 Measured on a new PostgreSQL 18.7 server on a GitHub runner with 4 CPUs. The latency of a message runs from `publish` to `Transport::send`, and that of a deadline from its due time to the write of its handler.
 
+<p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/wake-on-notify.svg" alt="p99 latency of a message. One message every 20 ms: 101.0 ms with polling alone, 4.5 ms with wake_on_notify. 8 producers publish 12,000 messages: 66.9 ms with polling alone, 9.4 ms with wake_on_notify." width="860"></p>
+
 | Load | Result |
 | --- | --- |
-| 8 producers publish 12,000 messages | 3,288 publishes a second, p99 latency 68.6 ms |
-| The same, with `outbox::wake_on_notify` | 2,986 publishes a second, p99 latency 8.0 ms |
-| One message every 20 ms, with `outbox::wake_on_notify` | p99 latency 6.3 ms |
+| 8 producers publish 12,000 messages | 3,221 publishes a second, p99 latency 66.9 ms |
+| The same, with `outbox::wake_on_notify` | 2,924 publishes a second, p99 latency 9.4 ms |
+| One message every 20 ms | p99 latency 101.0 ms |
+| The same, with `outbox::wake_on_notify` | p99 latency 4.5 ms |
 | One deadline every 20 ms over 500,000 waiting | p99 latency 3.3 ms |
 | 12,000 deadlines due at once, 128 at a time | p99 latency 379 ms |
 | The same, 32 at a time | p99 latency 779 ms |

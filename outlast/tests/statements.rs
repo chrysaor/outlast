@@ -234,6 +234,10 @@ async fn idles_on<F: Future<Output = ()>>(
 ) {
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let mut running = std::pin::pin!(run(stopped));
+    tokio::select! {
+        () = &mut running => panic!("the worker ended"),
+        () = tokio::time::sleep(Duration::from_millis(500)) => {}
+    }
     forget_sent(pool).await;
     let started = Instant::now();
     tokio::select! {
@@ -255,14 +259,10 @@ async fn idles_on<F: Future<Output = ()>>(
     }
 }
 
-const RUNNER: [&str; 3] = [
-    "INSERT INTO outlast_projection",
-    "SELECT position",
-    "UPDATE outlast_projection",
-];
+const RUNNER: [&str; 2] = ["SELECT position", "UPDATE outlast_projection"];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_worker_with_nothing_to_do_sends_the_same_few_statements_at_each_poll() {
+async fn a_worker_with_nothing_to_do_sends_one_or_two_statements_at_each_poll() {
     let (db, pool) = counting().await;
     let own = db.pool().await;
 
@@ -270,12 +270,7 @@ async fn a_worker_with_nothing_to_do_sends_the_same_few_statements_at_each_poll(
     idles_on(
         &pool,
         config.poll_interval,
-        &[
-            "BEGIN",
-            "COMMIT",
-            "SELECT set_config",
-            "UPDATE outlast_outbox",
-        ],
+        &["SELECT id FROM outlast_outbox"],
         |stopped| {
             let dispatcher = Dispatcher::new(own.clone(), Nothing, config);
             async move { dispatcher.run(async { drop(stopped.await) }).await }

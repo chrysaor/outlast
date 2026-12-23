@@ -158,12 +158,12 @@ The API is ready: the code of 0.7.0 has the breaks that 1.0 needs, and [CHANGELO
 
 Each row is done when its check passes in CI.
 
-| What | Done when |
-| --- | --- |
-| Each number has its benchmark | Issue 12 is closed, or what is left of it is a line of LIMITS.md |
-| The rules are where a user looks | The Requirements of the README and "Supported versions" of SECURITY.md say what this page says, and link it |
-| Every row of [Convenient and light](#convenient-and-light) | Its check passes |
-| 1.0.0 is a release candidate that nothing was changed in | `cargo semver-checks` and the diff of `outlast/migrations` show no change between the last candidate and 1.0.0 |
+| What | Done when | On 2026-12-24 |
+| --- | --- | --- |
+| Each number has its benchmark | Issue 12 is closed, or what is left of it is a line of LIMITS.md | Done: issue 12 is closed |
+| The rules are where a user looks | The Requirements of the README and "Supported versions" of SECURITY.md say what this page says, and link it | Done |
+| Every row of [Convenient and light](#convenient-and-light) | Its check passes | Done: each row names its check, and CI runs them |
+| 1.0.0 is a release candidate that nothing was changed in | `cargo semver-checks` and the diff of `outlast/migrations` show no change between the last candidate and 1.0.0 | Open: there is no candidate yet |
 
 ## After 1.0
 

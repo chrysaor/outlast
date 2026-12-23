@@ -8,7 +8,7 @@ use outlast::deadline::{
     Backoff, BoxError, Deadline, DeadlineHandler, DeadlineId, DeadlineWorker, Outcome,
     WorkerConfig, cancel, schedule,
 };
-use outlast::outbox::publish;
+use outlast::outbox::{Dispatcher, DispatcherConfig, Message, Transport, publish};
 use outlast::saga::{Delivery, Error, Saga, Step, deliver};
 use outlast_testkit::{Postgres, eventually, within};
 use sqlx::{PgConnection, PgPool};
@@ -284,6 +284,56 @@ async fn a_lock_that_a_handler_held_when_it_panicked_stays_poisoned_for_the_next
     assert!(error.contains("PoisonError"), "{error}");
     assert_eq!(panics, 2);
     assert!(notes(&pool).await.is_empty());
+}
+
+#[derive(Default)]
+struct PanickingTransport(Mutex<()>);
+
+impl Transport for PanickingTransport {
+    fn kinds(&self) -> Vec<String> {
+        vec!["note".to_owned()]
+    }
+
+    async fn send(&self, _: &Message) -> Result<(), BoxError> {
+        let _held = self.0.lock().map_err(|poisoned| poisoned.to_string())?;
+        panic!("the transport panicked");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lock_that_a_transport_held_when_it_panicked_stays_poisoned_for_the_next_sends() {
+    let db = database().await;
+    let pool = db.pool().await;
+    publish(&pool, "k", "note", &1).await.unwrap();
+    let mut config = DispatcherConfig::default();
+    config.poll_interval = Duration::from_millis(20);
+    config.backoff = Backoff::new(Duration::from_millis(20), Duration::from_millis(20));
+    let dispatcher = Dispatcher::new(db.pool().await, PanickingTransport::default(), config);
+    let panics = dispatcher.panics();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(async move { dispatcher.run(async { drop(stopped.await) }).await });
+
+    let error = eventually("a later send to meet the lock", || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT last_error FROM outlast_outbox WHERE attempts > 1",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+        .flatten()
+        .filter(|error| error.contains("poisoned"))
+    })
+    .await;
+    drop(stop);
+    within("the dispatcher to stop", running).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM outlast_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert!(error.contains("poisoned lock"), "{error}");
+    assert_eq!(panics.count(), 1);
+    assert_eq!(left, 1);
 }
 
 #[derive(Debug)]

@@ -114,7 +114,7 @@ Fixes go into the newest release. For six months after a new major, the newest r
 
 ## Convenient and light
 
-Each row is something a user feels. The numbers of today were read or counted on 0.6.4, on 2026-12-23, and a row says where nothing was measured. A check that does not exist yet is what 1.0 needs. These exist: the step `weight`, and the tests of the migrations and of the length of the Example.
+Each row is something a user feels. The numbers of today were read or counted on 0.6.4, on 2026-12-23, and a row says where nothing was measured. A check that does not exist yet is what 1.0 needs. These exist: the steps `weight` and `adoption`, and the tests of the migrations and of the length of the Example.
 
 | What a user feels | 0.6.4 | For 1.0 | The check |
 | --- | --- | --- | --- |

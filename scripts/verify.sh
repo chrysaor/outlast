@@ -11,9 +11,10 @@ CARGO_DENY_VERSION=0.22.2
 CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
 CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
 SEMVER_CHECKS_VERSION=0.52.0
+POSTGRES_IMAGE=postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
 FEATURE_SETS=("" outbox inbox deadline saga events projection)
 WEIGHTS=(all:6 outbox:6 inbox:1 deadline:6 saga:6 events:6 projection:6)
-ALL_STEPS=(fmt clippy test doctest doc deny semver weight english actionlint gitleaks msrv)
+ALL_STEPS=(fmt clippy test doctest doc deny semver weight english actionlint gitleaks msrv adoption)
 
 pull_image() {
   local image=$1 attempt
@@ -103,6 +104,10 @@ step_semver() {
   "$tool/cargo-semver-checks" semver-checks --manifest-path outlast/Cargo.toml --default-features
 }
 
+installed() {
+  awk '/^## / { found = ($0 == "## Install") } found && /^```$/ { exit } found && / = / { print }' README.md
+}
+
 crates() {
   printf '[package]\nname = "user"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\n\n[dependencies]\n%s\n' "$2" >"$1/Cargo.toml" &&
     cp Cargo.lock "$1/Cargo.lock" || return
@@ -111,9 +116,8 @@ crates() {
 }
 
 weigh() {
-  local dir=$1 install others without with added count weight part most over=0
-  install=$(awk '/^## / { found = ($0 == "## Install") } found && /^```$/ { exit } found && / = / { print }' README.md)
-  others=$(grep -v '^outlast = ' <<<"$install")
+  local dir=$1 others without with added count weight part most over=0
+  others=$(installed | grep -v '^outlast = ')
   grep -q '^sqlx = ' <<<"$others" && grep -q '^tokio = ' <<<"$others" ||
     { echo "weight: the Install section of README.md does not list sqlx and tokio" >&2; return 1; }
   mkdir "$dir/src" && : >"$dir/src/lib.rs" || return
@@ -180,6 +184,92 @@ step_msrv() {
     cargo "+$msrv" check --locked --workspace --all-features || return
   docker_host
   cargo "+$msrv" test --locked --workspace --all-features
+}
+
+seconds_since() {
+  perl -MTime::HiRes=time -e 'printf "%.1f", time - $ARGV[0]' "$1"
+}
+
+now() {
+  perl -MTime::HiRes=time -e 'printf "%.3f", time'
+}
+
+new_crate() {
+  local dir=$1 dependencies=$2
+  mkdir -p "$dir/src" &&
+    printf '[package]\nname = "user"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\n\n[dependencies]\n%s\n' "$dependencies" >"$dir/Cargo.toml"
+}
+
+first_message() {
+  local dir=$1 database=$2 line status
+  mkfifo "$dir/output" && exec 3<>"$dir/output" || return
+  DATABASE_URL=$database "$dir/target/debug/user" >"$dir/output" &
+  program=$!
+  line=
+  read -r -t 60 -u 3 line
+  first=$(now)
+  exec 3>&-
+  case $line in
+    *' w1 wallet-charged 300') ;;
+    *) echo "adoption: the Example printed \"$line\" as its first line" >&2; return 1 ;;
+  esac
+  kill -INT "$program" || { echo "adoption: the Example ended before ctrl-c" >&2; return 1; }
+  wait "$program"
+  status=$?
+  program=
+  [ "$status" -eq 0 ] || { echo "adoption: the Example ended with $status on ctrl-c" >&2; return 1; }
+}
+
+adopt() {
+  local dir=$1 dependencies start without with first ran port attempt
+  dependencies=$(installed)
+  [ "$(grep -c . <<<"$dependencies")" -le 3 ] || { echo "adoption: the Install section asks for more than 3 lines" >&2; return 1; }
+  new_crate "$dir/without" "$(grep -v '^outlast = ' <<<"$dependencies")" &&
+    echo 'fn main() {}' >"$dir/without/src/main.rs" || return
+  new_crate "$dir/with" "$dependencies"$'\n\n[patch.crates-io]\n'"outlast = { path = \"$root/outlast\" }" &&
+    awk '/^## / { found = ($0 == "## Example") } found && /^```$/ { exit } found && code { print } found && /^```rust$/ { code = 1 }' README.md >"$dir/with/src/main.rs" || return
+  cargo fetch --quiet --manifest-path "$dir/with/Cargo.toml" &&
+    cp "$dir/with/Cargo.lock" "$dir/without/Cargo.lock" &&
+    cargo fetch --quiet --manifest-path "$dir/without/Cargo.toml" || return
+  cargo tree --quiet --manifest-path "$dir/with/Cargo.toml" --depth 1 --prefix none | grep -F "($root/outlast)" ||
+    { echo "adoption: the Install section does not take the outlast of this repository" >&2; return 1; }
+
+  pull_image "$POSTGRES_IMAGE" || return
+  container=$(docker run --rm --detach --env POSTGRES_PASSWORD=postgres --publish 127.0.0.1::5432 "$POSTGRES_IMAGE") || return
+  port=$(docker port "$container" 5432/tcp | sed -n 's/.*://p' | head -n 1)
+  for attempt in $(seq 60); do
+    docker exec "$container" pg_isready --quiet --host 127.0.0.1 && break
+    [ "$attempt" -lt 60 ] || { echo "adoption: PostgreSQL did not start" >&2; return 1; }
+    sleep 1
+  done
+
+  start=$(now)
+  CARGO_TARGET_DIR=$dir/without/target cargo build --quiet --manifest-path "$dir/without/Cargo.toml" || return
+  without=$(seconds_since "$start")
+  start=$(now)
+  CARGO_TARGET_DIR=$dir/with/target cargo build --quiet --manifest-path "$dir/with/Cargo.toml" || return
+  with=$(seconds_since "$start")
+  first_message "$dir/with" "postgres://postgres:postgres@127.0.0.1:$port/postgres" || return
+  ran=$(perl -e 'printf "%.1f", $ARGV[0] - $ARGV[1]' "$first" "$start")
+
+  { echo "| What | Seconds |"
+    echo "| --- | --- |"
+    echo "| Clean build with sqlx and tokio | $without |"
+    echo "| Clean build with outlast too | $with |"
+    echo "| From the start of that build to the first message | $ran |"
+  } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+
+step_adoption() {
+  local dir status container= program=
+  docker_host
+  dir=$(mktemp -d) || return
+  adopt "$dir"
+  status=$?
+  [ -z "$program" ] || kill "$program" 2>/dev/null
+  [ -z "$container" ] || docker rm --force "$container" >/dev/null
+  rm -rf "$dir"
+  return "$status"
 }
 
 steps=("$@")

@@ -177,7 +177,7 @@ This release has the breaks of the API that 1.0 needs, together. The tables, the
 
 ### Changed
 
-- The crate is named `outlast`. It was `durably` in 0.1.0, one letter away from another crate on crates.io. The package, the library, the test kit `outlast-testkit` and every table, index and constraint the migrations create take the new name: `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_saga`, `outlast_event` and `outlast_projection`. A database that holds the tables of `durably` 0.1.0 renames them before it runs this version, see "Coming from durably 0.1.0" in the README.
+- The crate is named `outlast`. It was `durably` in 0.1.0, one letter away from another crate on crates.io. The package, the library, the test kit `outlast-testkit` and every table, index and constraint the migrations create take the new name: `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_saga`, `outlast_event` and `outlast_projection`. A database that holds the tables of `durably` 0.1.0 renames them before it runs this version, see [Coming from durably 0.1.0](https://github.com/chrysaor/outlast/blob/v0.7.1/README.md#coming-from-durably-010) in the README of 0.7.1.
 
 ### Added
 

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- LIMITS.md says what becomes of a deadline that its own handler cancels, of two transactions that deadlock in `outbox::publish` or `saga::deliver`, and of a handler that panics in the middle of a statement, each with its test.
+
 ## [0.7.2] - 2026-12-24
 
 No call, no table and no migration changes: `cargo update` is all it asks for. A worker with nothing to do asks less of the database.

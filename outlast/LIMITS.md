@@ -67,8 +67,8 @@ No module moves work it gave up on to another table.
 - A batch of `WorkerConfig::batch` deadlines that fails runs again one deadline at a time, so one deadline that keeps failing costs its whole batch a second run on every attempt, and its neighbours make their calls outside the database twice. A deadline that another transaction holds locked for more than about 60 ms after the batch ends, such as one a caller is cancelling, makes the batch run again one deadline at a time too, and a batch that meets a shorter lock commits up to about 60 ms later. Two batches whose handlers lock the same rows of yours in different orders can deadlock; PostgreSQL ends one of them, which then runs again one deadline at a time. `Dispatcher::run` sends as many messages at once as `DispatcherConfig::concurrency` says, 1 when you change nothing, all on the task that called it.
 - `run` does not stop a step in the middle. A send or a handler that hangs keeps its worker from doing anything else and from seeing the shutdown.
 - `run` outlives a panic only in a process that unwinds. A process built with `panic = "abort"` ends at the first panic, and its rows wait for their leases and for another process.
-- `run` catches a panic of a transport or a handler and retries the row. It does not repair what the panic left behind: a lock that the transport or the handler holds in its own fields stays poisoned, and a value it changed halfway stays that way, for the next send or run.
-- A panic in a step outside the transport or the handler is counted and the worker goes on, but the row the step had taken keeps its lease, 60 seconds when you change nothing, and no error is written into it.
+- `run` catches a panic of a transport or a handler and retries the row. It does not repair what the panic left behind: a lock that the transport or the handler holds in its own fields stays poisoned, and a value it changed halfway stays that way, for the next send or run. `tests/limits.rs`: `a_lock_that_a_handler_held_when_it_panicked_stays_poisoned_for_the_next_runs`. A handler that panics in the middle of a statement on its connection is rolled back once that statement ended. `tests/limits.rs`: `a_handler_that_panics_in_the_middle_of_a_statement_is_rolled_back_and_retried`.
+- A panic in a step outside the transport or the handler is counted and the worker goes on, but the row the step had taken keeps its lease, 60 seconds when you change nothing, and no error is written into it. `tests/limits.rs`: `a_worker_outlives_a_panic_outside_its_handler_and_the_deadline_waits_for_its_lease`.
 - `run_once` catches nothing. A panic of a transport or a handler unwinds into its caller, and the row waits for its lease.
 - The count of panics lives in the process. It starts at 0 with each process and is lost when the process ends, so read it as a rate.
 - `run` returns only when its shutdown future completes. If the task that runs it is cancelled or its runtime stops, nothing in outlast says so: watch the task.
@@ -93,9 +93,9 @@ No module moves work it gave up on to another table.
 
 - A runner that took a projection over does not interrupt a handler of the runner before it that is still at work. Where both write the same row it waits for that transaction to end.
 - A handler of a projection that never succeeds stops its projection for good. Nothing skips the event. Fix the handler, or rebuild under a new name with a handler that takes the event.
-- `publish` takes a transaction-scoped advisory lock on a hash of `outlast_outbox:` and the key. Two transactions that publish for the same two keys in opposite orders can deadlock, and PostgreSQL aborts one of them. Two keys with the same hash wait for each other without need. The lock shares the 64-bit advisory lock space of the database with the advisory locks of your own code.
-- `deliver` locks the row of its instance. A transaction that locks rows before it calls `deliver`, while another step of the instance locks the same rows after it, can deadlock.
-- A handler must not `cancel` the deadline it runs. The worker then finds the deadline gone and rolls the run back.
+- `publish` takes a transaction-scoped advisory lock on a hash of `outlast_outbox:` and the key. Two transactions that publish for the same two keys in opposite orders can deadlock, and PostgreSQL aborts one of them with the error 40P01: nothing of it is published, and you run it again. `tests/limits.rs`: `two_publishers_that_deadlock_lose_one_transaction_whole_and_it_can_run_again`. Two keys with the same hash wait for each other without need. The lock shares the 64-bit advisory lock space of the database with the advisory locks of your own code.
+- `deliver` locks the row of its instance. A transaction that locks rows before it calls `deliver`, while another step of the instance locks the same rows after it, can deadlock. So can two transactions that each call `deliver` for the same two instances in opposite orders. The one that PostgreSQL aborts records nothing, so its message is handled when it comes again. `tests/limits.rs`: `two_steps_that_deadlock_lose_one_whole_and_its_message_is_handled_when_it_comes_again`.
+- A handler must not `cancel` the deadline it runs. The worker then finds the deadline gone and rolls the run back, the cancellation with it. The deadline keeps its lease, runs again when the lease ends, and is failed after `WorkerConfig::max_attempts`, with no error of the handler written into it. To end a deadline, return `Ok` from its handler. `tests/limits.rs`: `a_deadline_that_its_handler_cancels_is_rolled_back_and_runs_again_until_it_is_failed`.
 
 ## Growth
 
@@ -130,9 +130,6 @@ These limits and assumptions are read from the source. No test shows them.
 - The clock of the database is never moved in a test, forward or back.
 - The tests run every transaction at `READ COMMITTED` but two appends of the events module at `REPEATABLE READ` and one at `SERIALIZABLE`, and on one minor version of each PostgreSQL major version from 15 to 19, and no older one. No test runs against a replica or through a failover.
 - The tests of two releases on one database run the current code beside the last release only, not beside an older one.
-- No test deadlocks two publishers or two steps.
 - No test builds with `panic = "abort"`.
-- No test panics a transport or a handler that holds a lock of its own, or panics in the middle of a statement on the connection of a handler.
-- No test panics a step of `DeadlineWorker::run` outside its handler. `tests/outbox_failpoints.rs` does it for a dispatcher, and `src/worker/run.rs` for the loop both share.
-- No test checks the order in which deadlines run, or a handler that cancels its own deadline.
+- No test panics a transport that holds a lock of its own. `tests/limits.rs` does it for a handler.
 - No test measures a delay under load.

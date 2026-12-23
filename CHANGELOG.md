@@ -10,9 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - GUARANTEES.md says how many statements each call sends in your transaction, counted by the server.
 
+### Changed
+
+- A dispatcher that finds the outbox empty sends one statement at each poll in place of four, about 10 a second in place of 40 at the defaults. A runner of a projection or a relay with nothing to do sends two in place of three.
+
 ### Fixed
 
-- LIMITS.md said that a worker with nothing to do sends one query for each poll. A dispatcher sends four statements and a runner three.
+- LIMITS.md said that a worker with nothing to do sends one query for each poll. In 0.7.1 a dispatcher sends four statements and a runner three.
 
 ## [0.7.1] - 2026-12-23
 

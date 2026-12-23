@@ -318,12 +318,22 @@ impl Seat {
     }
 
     pub(crate) async fn claim(&self) -> Result<Option<Position>, sqlx::Error> {
-        sqlx::query(
+        if let Some(at) = self.take().await? {
+            return Ok(Some(at));
+        }
+        let added = sqlx::query(
             "INSERT INTO outlast_projection (name) VALUES ($1) ON CONFLICT (name) DO NOTHING",
         )
         .bind(&self.name)
         .execute(&self.pool)
         .await?;
+        if added.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.take().await
+    }
+
+    async fn take(&self) -> Result<Option<Position>, sqlx::Error> {
         let row = sqlx::query(
             "UPDATE outlast_projection \
                 SET lease_token = $2, lease_until = now() + make_interval(secs => $3), updated_at = now() \

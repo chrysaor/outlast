@@ -283,7 +283,7 @@ pub struct DispatcherConfig {
     pub lease: Duration,
     /// How long [`Dispatcher::run`] waits when nothing can be sent. The
     /// default, 100 ms, bounds the wait of a new message near 100 ms and
-    /// costs each idle dispatcher about ten transactions a second that write
+    /// costs each idle dispatcher about ten statements a second that write
     /// nothing.
     pub poll_interval: Duration,
     /// The delay before each retry. A message is retried until it is sent.
@@ -616,13 +616,14 @@ impl<T: Transport> Dispatcher<T> {
         let mut stopping = false;
         let mut waits = false;
         loop {
+            let mut polls = false;
             if waits {
                 tokio::select! {
                     biased;
                     () = &mut shutdown, if !stopping => stopping = true,
                     Some(done) = sending.next() => finished.extend(done),
                     () = self.wake.0.notified(), if !stopping => {}
-                    () = tokio::time::sleep(self.config.poll_interval) => {}
+                    () = tokio::time::sleep(self.config.poll_interval) => polls = true,
                 }
             }
             if !stopping && shutdown.as_mut().now_or_never().is_some() {
@@ -636,9 +637,10 @@ impl<T: Transport> Dispatcher<T> {
             } else {
                 concurrency - sending.len()
             };
+            let idle = polls && sending.is_empty() && finished.is_empty();
             let mut meanwhile = Vec::new();
             let stored = {
-                let mut storing = pin!(self.panics.caught(self.round(&finished, free)));
+                let mut storing = pin!(self.panics.caught(self.round(&finished, free, idle)));
                 loop {
                     tokio::select! {
                         stored = &mut storing => break stored,
@@ -698,11 +700,19 @@ impl<T: Transport> Dispatcher<T> {
         })
     }
 
-    async fn round(&self, finished: &[Finished], free: usize) -> Result<Vec<Claim>, sqlx::Error> {
+    async fn round(
+        &self,
+        finished: &[Finished],
+        free: usize,
+        idle: bool,
+    ) -> Result<Vec<Claim>, sqlx::Error> {
         if finished.is_empty() && free == 0 {
             return Ok(Vec::new());
         }
         failpoint!(self, BEFORE_CLAIM);
+        if idle && self.is_empty().await? {
+            return Ok(Vec::new());
+        }
         let (failed, sent): (Vec<&Finished>, Vec<&Finished>) =
             finished.iter().partition(|done| done.retry.is_some());
         let mut tx = self.pool.begin().await?;
@@ -767,6 +777,13 @@ impl<T: Transport> Dispatcher<T> {
             );
         }
         Ok(claims)
+    }
+
+    async fn is_empty(&self) -> Result<bool, sqlx::Error> {
+        let first = sqlx::raw_sql("SELECT id FROM outlast_outbox ORDER BY id LIMIT 1")
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(first.is_none())
     }
 
     async fn send(&self, message: &Message, outliving_panics: bool) -> Result<(), BoxError> {

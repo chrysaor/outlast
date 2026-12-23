@@ -129,7 +129,7 @@ Each row is something a user feels. The numbers of today were read or counted on
 | Settings you must choose before a worker runs | None: each of the 4 configs has a `Default`, and every example runs on it | None | The examples, which CI runs |
 | Releases of Rust that build sqlx 0.9 and not outlast, by their `rust-version` | 6: 1.94 to 1.99 | None | The `msrv` step |
 | Statements that a call sends in your transaction | Written and tested for `events::append`: 1 for one event, 3 for several | Written and tested for every call that writes in your transaction | [The statements a call sends](outlast/GUARANTEES.md#the-statements-a-call-sends), with `tests/statements.rs` |
-| Statements of a worker with nothing to do, at the defaults | About 40 a second for a dispatcher, 10 for a deadline worker and 3 for a runner, counted by the server | Measured, and LIMITS.md says the same as the code | `a_worker_with_nothing_to_do_sends_the_same_few_statements_at_each_poll` in `outlast/tests/statements.rs` |
+| Statements of a worker with nothing to do, at the defaults | About 40 a second for a dispatcher, 10 for a deadline worker and 3 for a runner, counted by the server on 0.7.1. 10, 10 and 2 in the code after it | No more than after 0.7.1, and LIMITS.md says the same as the code | `a_worker_with_nothing_to_do_sends_one_or_two_statements_at_each_poll` in `outlast/tests/statements.rs` |
 | What an upgrade inside a major asks of you | Nothing is promised | `cargo update` | The semver step and the test of two releases on one database |
 
 Where the best players stand on the first rows, read from their own documents on 2026-12-23:

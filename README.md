@@ -34,21 +34,18 @@ Every part relies on one PostgreSQL database and on the transaction you pass. A 
 
 ## Performance
 
-Measured against [pgmq](https://github.com/pgmq/pgmq) 1.13.2 under the same load, each on a new PostgreSQL 18.7 server on a GitHub runner with 4 CPUs. The latency of a message runs from `publish` to `Transport::send`, and that of a deadline from its due time to the write of its handler.
+Measured on a new PostgreSQL 18.7 server on a GitHub runner with 4 CPUs. The latency of a message runs from `publish` to `Transport::send`, and that of a deadline from its due time to the write of its handler.
 
-<p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/latency.svg" alt="p99 latency of outlast and pgmq under three of the loads in the table below" width="860"></p>
+| Load | Result |
+| --- | --- |
+| 8 producers publish 12,000 messages | 3,288 publishes a second, p99 latency 68.6 ms |
+| The same, with `outbox::wake_on_notify` | 2,986 publishes a second, p99 latency 8.0 ms |
+| One message every 20 ms, with `outbox::wake_on_notify` | p99 latency 6.3 ms |
+| One deadline every 20 ms over 500,000 waiting | p99 latency 3.3 ms |
+| 12,000 deadlines due at once, 128 at a time | p99 latency 379 ms |
+| The same, 32 at a time | p99 latency 779 ms |
 
-| Load | outlast | pgmq |
-| --- | --- | --- |
-| 8 producers publish 12,000 messages: publishes a second | 3,288 | 2,540 |
-| The same, p99 latency of a message, default polling | 68.6 ms | 100.3 ms |
-| The same, with `outbox::wake_on_notify` | 8.0 ms, 2,986 publishes a second | |
-| One message every 20 ms, p99 latency, with `outbox::wake_on_notify` | 6.3 ms | 102.8 ms |
-| One deadline every 20 ms over 500,000 waiting, p99 latency | 3.3 ms | 105.1 ms |
-| 12,000 deadlines due at once, 128 at a time, p99 latency | 379 ms | 463 ms |
-| The same, 32 at a time | 779 ms | 736 ms |
-
-The deadlines were analyzed before each run: [LIMITS.md](https://github.com/chrysaor/outlast/blob/main/outlast/LIMITS.md) says what a table that was never analyzed costs. pgmq does not keep the order of a key, which outlast keeps. [outlast-bench](https://github.com/chrysaor/outlast/blob/main/outlast-bench/README.md) says how to run each load and links the runs behind these numbers.
+The deadlines were analyzed before each run: [LIMITS.md](https://github.com/chrysaor/outlast/blob/main/outlast/LIMITS.md) says what a table that was never analyzed costs. [outlast-bench](https://github.com/chrysaor/outlast/blob/main/outlast-bench/README.md) says how to run each load and links the runs behind these numbers.
 
 ## Install
 

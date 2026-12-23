@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - LIMITS.md says what becomes of a deadline that its own handler cancels, of two transactions that deadlock in `outbox::publish` or `saga::deliver`, and of a handler that panics in the middle of a statement, each with its test.
 
+### Changed
+
+- A step of a saga sends one statement less: `saga::deliver` records the message and locks the instance in one. A message that an instance handles takes two statements in place of three, and one that starts an instance three in place of four, before what the step asks for. With the database a network away a step is faster by about a round trip. With the database on the same machine it was 8% slower at p50.
+
 ## [0.7.2] - 2026-12-24
 
 No call, no table and no migration changes: `cargo update` is all it asks for. A worker with nothing to do asks less of the database.

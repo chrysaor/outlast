@@ -179,7 +179,7 @@ Each part has a quickstart that runs as it is: it creates the tables, writes in 
 | Relay | `cargo run --example quickstart_relay` | Committed events are delivered to a broker in order. |
 | Sagas | `cargo run --example trip` | A saga with two steps and a compensation. |
 
-The quickstart above, with outlast 0.6.3 from crates.io in a new project, took 15 seconds from `cargo run` to the first message sent, the first build of every dependency included, on a laptop with 14 cores whose load was high, with the crates already downloaded.
+CI makes a new project from the Install section and the Example above and runs it. On 2026-12-23 its first message came 17.3 seconds after the start of the first build, every dependency included, on a runner of GitHub with the crates already downloaded.
 
 [`examples/trip.rs`](https://github.com/chrysaor/outlast/blob/main/outlast/examples/trip.rs) is a saga with two steps and a compensation. It reserves a seat and charges a card, and releases the seat when the card is declined or does not answer in time:
 

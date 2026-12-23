@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-24
+
 ### Added
 
 - LIMITS.md says what becomes of a deadline that its own handler cancels, of two transactions that deadlock in `outbox::publish` or `saga::deliver`, and of a handler that panics in the middle of a statement, each with its test.
@@ -215,7 +217,8 @@ This release has the breaks of the API that 1.0 needs, together. The tables, the
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/chrysaor/outlast/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/chrysaor/outlast/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/chrysaor/outlast/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/chrysaor/outlast/compare/v0.6.4...v0.7.0

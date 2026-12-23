@@ -138,3 +138,7 @@ required-features = ["saga", "projection"]
 [[test]]
 name = "limits"
 required-features = ["saga"]
+
+[[test]]
+name = "isolation"
+required-features = ["saga"]

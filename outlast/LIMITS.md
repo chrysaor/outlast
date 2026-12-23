@@ -97,6 +97,13 @@ No module moves work it gave up on to another table.
 - `deliver` locks the row of its instance. A transaction that locks rows before it calls `deliver`, while another step of the instance locks the same rows after it, can deadlock. So can two transactions that each call `deliver` for the same two instances in opposite orders. The one that PostgreSQL aborts records nothing, so its message is handled when it comes again. `tests/limits.rs`: `two_steps_that_deadlock_lose_one_whole_and_its_message_is_handled_when_it_comes_again`.
 - A handler must not `cancel` the deadline it runs. The worker then finds the deadline gone and rolls the run back, the cancellation with it. The deadline keeps its lease, runs again when the lease ends, and is failed after `WorkerConfig::max_attempts`, with no error of the handler written into it. To end a deadline, return `Ok` from its handler. `tests/limits.rs`: `a_deadline_that_its_handler_cancels_is_rolled_back_and_runs_again_until_it_is_failed`.
 
+## Stricter isolation levels
+
+- In a `REPEATABLE READ` or `SERIALIZABLE` transaction, `inbox::receive` and `saga::deliver` that waited for another transaction answer a serialization failure (40001) when that transaction commits, where `READ COMMITTED` answers a repeat or handles the message. The transaction is aborted. Roll it back and try the message again in a new one: the second try answers as `READ COMMITTED` does. `tests/isolation.rs`: `a_repeat_that_waited_for_the_first_fails_to_serialize_and_is_a_repeat_when_it_is_tried_again`, `a_step_that_waited_for_another_fails_to_serialize_and_is_handled_when_it_is_tried_again`.
+- Dispatchers and deadline workers whose connections default to one of these levels keep their order and lose no work, but their own statements can fail to serialize against each other. A round that fails is tried again. A deadline whose handler ran and whose end failed to serialize waits for its lease to end and has used an attempt, so it can reach `max_attempts` though its handler never failed. Leave the pool of a worker at `READ COMMITTED`. `tests/isolation.rs`: `running_dispatchers_send_every_message_in_the_order_of_its_key`, `running_deadline_workers_commit_every_deadline_once`.
+- At `SERIALIZABLE` a call that only reads, such as `outbox::waiting`, can fail to serialize too. Call it again.
+- What `events::append` answers there is under [Growth](#growth).
+
 ## Growth
 
 - `outlast_inbox` grows by one row for each message and consumer, and `outlast_saga` by one row for each instance, until you call `forget` and `forget_ended`.
@@ -128,7 +135,7 @@ What the source says:
 These limits and assumptions are read from the source. No test shows them.
 
 - The clock of the database is never moved in a test, forward or back.
-- The tests run every transaction at `READ COMMITTED` but two appends of the events module at `REPEATABLE READ` and one at `SERIALIZABLE`, and on one minor version of each PostgreSQL major version from 15 to 19, and no older one. No test runs against a replica or through a failover.
+- The tests run at `READ COMMITTED` but those of `tests/isolation.rs` and three appends of `tests/events.rs`. No test runs a projection or a relay at a stricter level. The tests run on one minor version of each PostgreSQL major version from 15 to 19, and no older one. No test runs against a replica or through a failover.
 - The tests of two releases on one database run the current code beside the last release only, not beside an older one.
 - No test builds with `panic = "abort"`.
 - No test panics a transport that holds a lock of its own. `tests/limits.rs` does it for a handler.

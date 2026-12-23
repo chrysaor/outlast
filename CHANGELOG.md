@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - LIMITS.md says what becomes of a deadline that its own handler cancels, of two transactions that deadlock in `outbox::publish` or `saga::deliver`, and of a handler that panics in the middle of a statement, each with its test.
+- LIMITS.md says what `inbox::receive`, `saga::deliver`, the dispatcher and the deadline worker do at `REPEATABLE READ` and `SERIALIZABLE`, each with its test.
 
 ## [0.7.2] - 2026-12-24
 

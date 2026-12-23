@@ -1437,7 +1437,7 @@ async fn the_deadlines_of_a_failed_batch_run_alone_one_after_another() {
     assert_eq!(batcher.most_alone_at_once.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_batch_whose_deadline_is_locked_for_a_moment_commits_without_running_again() {
     let db = database().await;
     let pool = db.pool().await;
@@ -1469,6 +1469,10 @@ async fn a_batch_whose_deadline_is_locked_for_a_moment_commits_without_running_a
         .execute(&mut *holder)
         .await
         .unwrap();
+    tokio::time::pause();
+    let (resumed, paused) = std::sync::mpsc::channel::<()>();
+    let clock_stands_still =
+        tokio::task::spawn_blocking(move || paused.recv_timeout(Duration::from_secs(60)));
     release.notify_one();
     within("the batch skips the locked deadline", async {
         loop {
@@ -1487,6 +1491,9 @@ async fn a_batch_whose_deadline_is_locked_for_a_moment_commits_without_running_a
     })
     .await;
     holder.commit().await.unwrap();
+    tokio::time::resume();
+    resumed.send(()).unwrap();
+    clock_stands_still.await.unwrap().unwrap();
     none_left(&pool).await;
     stop.notify_one();
     within("the worker stops", running).await.unwrap();

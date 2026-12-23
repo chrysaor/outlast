@@ -263,7 +263,7 @@ cargo test --locked --manifest-path outlast/Cargo.toml --features failpoints --t
 | Rust, the minimum | 1.94, on which the `msrv` job runs every test | `rust-version` in the workspace `Cargo.toml` |
 | Rust, the tests | 1.100.0 | `rust-toolchain.toml` |
 | sqlx | 0.9.1, with the `postgres` and `runtime-tokio` features | `Cargo.toml` and `Cargo.lock` |
-| tokio | 1.54.1 | `Cargo.lock` |
+| tokio | 1.54.2 | `Cargo.lock` |
 | PostgreSQL | 18.7, the image `postgres:18.7-alpine3.24`, unless `OUTLAST_POSTGRES` names another tag | `outlast-testkit/src/lib.rs` |
 | PostgreSQL in CI | 15.20, 16.16, 17.12 and 19.0 in the `postgres` job, 18.7 in the `test` job, each image pinned by digest | `.github/workflows/ci.yml` |
 | fail-parallel, only with the feature `failpoints` | 0.6.0 | `Cargo.lock` |

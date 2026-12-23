@@ -1,5 +1,5 @@
 STEPS ?=
-CHECK_STEPS := fmt clippy test doctest doc deny semver weight english actionlint gitleaks msrv
+CHECK_STEPS := fmt clippy test doctest doc deny semver weight english actionlint gitleaks msrv adoption
 
 .DEFAULT_GOAL := help
 .PHONY: help verify $(CHECK_STEPS)
@@ -18,6 +18,7 @@ help:
 	@echo "make actionlint           lint the GitHub workflows"
 	@echo "make gitleaks             scan the whole git history for secrets"
 	@echo "make msrv                 cargo check and every test with the rust-version of Cargo.toml"
+	@echo "make adoption             a new crate made from the README sends its first message, and how long that takes"
 
 verify:
 	scripts/verify.sh $(STEPS)

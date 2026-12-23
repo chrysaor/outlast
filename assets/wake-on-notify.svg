@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 250" width="960" height="250" role="img" aria-labelledby="title desc">
+<title id="title">p99 latency of a message, polling alone and with wake_on_notify</title>
+<desc id="desc">One message every 20 ms: 101.0 ms with polling alone, 4.5 ms with wake_on_notify. 8 producers publish 12,000 messages: 66.9 ms with polling alone, 9.4 ms with wake_on_notify.</desc>
+<style>.card{fill:#ffffff;stroke:#d0d7de}.t{fill:#1f2328}.m{fill:#59636e}.off{fill:#adb5bd}.on{fill:#0ca678}.v{font-weight:600}
+text{font-family:-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif;font-size:14px}.h{font-weight:600;font-size:15px}.s{font-size:13px}
+@media (prefers-color-scheme:dark){.card{fill:#0d1117;stroke:#30363d}.t{fill:#f0f6fc}.m{fill:#9198a1}.off{fill:#6e7681}}</style>
+<rect class="card" x=".5" y=".5" width="959" height="249" rx="12"/>
+<text x="24" y="38" class="t h">p99 latency of a message in milliseconds, shorter is better</text>
+<text x="24" y="81" class="t h">One message every 20 ms</text>
+<text x="24" y="102" class="m s">300 messages</text>
+<rect class="off" x="280" y="66" width="444.4" height="20" rx="3"/>
+<text x="732.4" y="81" class="t s"><tspan class="v">101.0</tspan> polling alone, the default</text>
+<rect class="on" x="280" y="92" width="19.8" height="20" rx="3"/>
+<text x="307.8" y="107" class="t s"><tspan class="v">4.5</tspan> with wake_on_notify</text>
+<text x="24" y="153" class="t h">8 producers at full speed</text>
+<text x="24" y="174" class="m s">12,000 messages</text>
+<rect class="off" x="280" y="138" width="294.4" height="20" rx="3"/>
+<text x="582.4" y="153" class="t s"><tspan class="v">66.9</tspan> polling alone, the default</text>
+<rect class="on" x="280" y="164" width="41.4" height="20" rx="3"/>
+<text x="329.4" y="179" class="t s"><tspan class="v">9.4</tspan> with wake_on_notify</text>
+<text x="24" y="226" class="m s">What it costs: with 8 producers, 2,924 publishes a second in place of 3,221, and one connection for each process that listens.</text>
+</svg>

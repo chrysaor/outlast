@@ -1,8 +1,9 @@
 STEPS ?=
+BENCH ?= outlast-bench compare deadlines parts claim
 CHECK_STEPS := fmt clippy test doctest doc deny semver weight english actionlint gitleaks msrv adoption
 
 .DEFAULT_GOAL := help
-.PHONY: help verify $(CHECK_STEPS)
+.PHONY: help verify bench $(CHECK_STEPS)
 
 help:
 	@echo "make verify [STEPS=...]   run the checks in order: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify.sh)"
@@ -19,9 +20,13 @@ help:
 	@echo "make gitleaks             scan the whole git history for secrets"
 	@echo "make msrv                 cargo check and every test with the rust-version of Cargo.toml"
 	@echo "make adoption             a new crate made from the README sends its first message, and how long that takes"
+	@echo "make bench [BENCH=...]    the benchmarks of outlast-bench in turn: $(BENCH)"
 
 verify:
 	scripts/verify.sh $(STEPS)
 
 $(CHECK_STEPS):
 	scripts/verify.sh $@
+
+bench:
+	@set -e; for name in $(BENCH); do echo "== $$name"; cargo run --release --locked -p outlast-bench --bin $$name; done

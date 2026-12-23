@@ -5,6 +5,7 @@ use outlast::BoxError;
 use outlast::events::{self, Expected, NewEvent, Position, Recorded, Stream};
 use outlast::inbox::{self, Receipt};
 use outlast::projection::{Projection, Runner, RunnerConfig};
+use outlast::saga::{self, Delivery, Saga, Step};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -23,6 +24,8 @@ const TABLES: &str = "CREATE TABLE ledger (n bigserial PRIMARY KEY, amount bigin
      CREATE TABLE plain_event (n bigserial UNIQUE, stream text NOT NULL, version bigint NOT NULL, \
        event_type text NOT NULL, payload jsonb NOT NULL, PRIMARY KEY (stream, version)); \
      CREATE TABLE plain_seen (id uuid PRIMARY KEY); \
+     CREATE TABLE plain_saga (id text PRIMARY KEY, state jsonb NOT NULL); \
+     CREATE TABLE plain_command (n bigserial PRIMARY KEY, saga text NOT NULL, payload jsonb NOT NULL); \
      CREATE TABLE counted (stream text PRIMARY KEY, events bigint NOT NULL); \
      CREATE TABLE plain_position (name text PRIMARY KEY, n bigint NOT NULL)";
 
@@ -149,6 +152,122 @@ async fn inbox_hand(pool: &PgPool) -> Measured {
                      INSERT INTO ledger (amount) SELECT 1 FROM seen",
                 )
                 .bind(id)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+                latencies.push(micros() - began);
+            }
+            latencies
+        }
+    })
+    .await
+}
+
+struct Order;
+
+fn order_step(taken: i64) -> Step<i64, i64> {
+    Step::to(taken).effect(1).send("take", &taken)
+}
+
+impl Saga for Order {
+    const KIND: &'static str = "order";
+    type State = i64;
+    type Message = String;
+    type Effect = i64;
+
+    fn id(&self, message: &String) -> String {
+        message.clone()
+    }
+
+    fn start(&self, _: &String) -> Option<Step<i64, i64>> {
+        Some(order_step(0))
+    }
+
+    fn handle(&self, taken: i64, _: &String) -> Step<i64, i64> {
+        order_step(taken + 1)
+    }
+
+    fn timeout(&self, taken: i64) -> Step<i64, i64> {
+        Step::to(taken)
+    }
+
+    async fn perform(&self, conn: &mut PgConnection, amount: i64) -> Result<(), BoxError> {
+        sqlx::query("INSERT INTO ledger (amount) VALUES ($1)")
+            .bind(amount)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+}
+
+async fn saga_run(pool: &PgPool) -> Measured {
+    for w in 0..WORKERS {
+        for s in 0..STREAMS_OF_EACH {
+            let mut tx = pool.begin().await.unwrap();
+            let started = saga::deliver(&mut tx, &Order, Uuid::new_v4(), &format!("{w}-{s}"))
+                .await
+                .unwrap();
+            assert_eq!(started, Delivery::Started);
+            tx.commit().await.unwrap();
+        }
+    }
+    measure(pool, WORKERS * EACH, |w| {
+        let pool = pool.clone();
+        async move {
+            let mut latencies = Vec::with_capacity(EACH);
+            for i in 0..EACH {
+                let order = format!("{w}-{}", i % STREAMS_OF_EACH);
+                let began = micros();
+                let mut tx = pool.begin().await.unwrap();
+                let handled = saga::deliver(&mut tx, &Order, Uuid::new_v4(), &order)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                latencies.push(micros() - began);
+                assert_eq!(handled, Delivery::Handled);
+            }
+            latencies
+        }
+    })
+    .await
+}
+
+async fn saga_hand(pool: &PgPool) -> Measured {
+    sqlx::query(
+        "INSERT INTO plain_saga (id, state) \
+         SELECT w || '-' || s, '0' FROM generate_series(0, $1) w, generate_series(0, $2) s",
+    )
+    .bind(i32::try_from(WORKERS).unwrap() - 1)
+    .bind(i32::try_from(STREAMS_OF_EACH).unwrap() - 1)
+    .execute(pool)
+    .await
+    .unwrap();
+    measure(pool, WORKERS * EACH, |w| {
+        let pool = pool.clone();
+        async move {
+            let mut latencies = Vec::with_capacity(EACH);
+            for i in 0..EACH {
+                let order = format!("{w}-{}", i % STREAMS_OF_EACH);
+                let began = micros();
+                let mut tx = pool.begin().await.unwrap();
+                let state: serde_json::Value = sqlx::query_scalar(
+                    "WITH seen AS (INSERT INTO plain_seen (id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING id) \
+                     SELECT state FROM plain_saga WHERE id = $2 AND EXISTS (SELECT 1 FROM seen) FOR UPDATE",
+                )
+                .bind(Uuid::new_v4())
+                .bind(&order)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                let taken = state.as_i64().unwrap() + 1;
+                sqlx::query(
+                    "WITH effect AS (INSERT INTO ledger (amount) VALUES (1)), \
+                          command AS (INSERT INTO plain_command (saga, payload) VALUES ($1, $2)) \
+                     UPDATE plain_saga SET state = $2 WHERE id = $1",
+                )
+                .bind(&order)
+                .bind(json!(taken))
                 .execute(&mut *tx)
                 .await
                 .unwrap();
@@ -429,9 +548,24 @@ async fn main() {
     let pool = db.pool().await;
     sqlx::raw_sql(TABLES).execute(&pool).await.unwrap();
 
-    print("inbox", "none", "msg", &inbox_run(&pool, false).await);
-    print("inbox", "outlast", "msg", &inbox_run(&pool, true).await);
-    print("inbox", "hand-sql", "msg", &inbox_hand(&pool).await);
+    let chosen = std::env::var("PARTS").ok();
+    let runs = |part: &str| {
+        chosen
+            .as_deref()
+            .is_none_or(|c| c.split(',').any(|name| name == part))
+    };
+    if runs("inbox") {
+        print("inbox", "none", "msg", &inbox_run(&pool, false).await);
+        print("inbox", "outlast", "msg", &inbox_run(&pool, true).await);
+        print("inbox", "hand-sql", "msg", &inbox_hand(&pool).await);
+    }
+    if runs("saga") {
+        print("saga", "outlast", "step", &saga_run(&pool).await);
+        print("saga", "hand-sql", "step", &saga_hand(&pool).await);
+    }
+    if !runs("events") {
+        return;
+    }
 
     print("append-1", "outlast", "append", &append_run(&pool, 1).await);
     print(

@@ -64,13 +64,20 @@ River ran in an earlier version of this harness (pull request #25 and the one th
 
 The [Bench workflow](../.github/workflows/bench.yml) runs it on a GitHub runner by hand, so that numbers come from a machine with nothing else on it. Compare numbers only within one run.
 
+`make bench` runs every benchmark of this crate in turn, and `make bench BENCH=parts` one of them. The Bench workflow takes the name of one job to run.
+
+## What is not compared
+
+Debezium, MassTransit, NServiceBus, Temporal, Restate, Marten and Axon have no numbers here. Each needs a server, a broker or another runtime beside PostgreSQL, so a number would measure that as much as the tool.
+
 ## Parts
 
-`cargo run --release -p outlast-bench --bin parts` compares the inbox, the event store and projections with the SQL a team would write by hand for the same job on the same server. Eight workers run 2000 operations each, every operation in its own transaction. It prints the rate, p50, p95 and p99 of each operation, and from `pg_stat_statements` and `pg_stat_database` the statements the server ran, the commits and the WAL for each operation. With `STATEMENTS` set it prints the statements of each part too.
+`cargo run --release -p outlast-bench --bin parts` compares the inbox, a step of a saga, the event store and projections with the SQL a team would write by hand for the same job on the same server. Eight workers run 2000 operations each, every operation in its own transaction. It prints the rate, p50, p95 and p99 of each operation, and from `pg_stat_statements` and `pg_stat_database` the statements the server ran, the commits and the WAL for each operation. With `STATEMENTS` set it prints the statements of each part too. `PARTS`, a comma-separated list of `inbox`, `saga` and `events`, runs some of them only.
 
 | Part | outlast | Hand-written SQL |
 | --- | --- | --- |
 | inbox | `inbox::receive`, then a business insert when it returns `First`; one id in ten repeats the last one | One statement: an insert into a table of ids with `ON CONFLICT DO NOTHING` and the business insert from what it returned. `none` is the business insert alone |
+| saga | `saga::deliver` of a new message to one of 50 instances of each worker: a new state, one effect that writes a row of business data, and one command | Two statements: the id of the message and the locked state, then the new state, the business row and the command. It takes no lock on the key of the command, keeps no version and no deadline |
 | append-1, append-10 | `events::append` of 1 or 10 events with `Expected::Version`, over 50 streams of each worker | One insert of the events at the next versions, with a unique key on stream and version |
 | read_all | `events::read_all` through every event, 1000 at a time | `WHERE n > $1 ORDER BY n LIMIT 1000` on an identity column |
 | catch-up | A `Runner` of a projection that counts the events of each stream, `batch` 100, with `together` false (`outlast-each`) and true (`outlast-tgthr`) | A loop that locks its position, reads 100 events, counts them and moves the position, in one transaction |
@@ -89,6 +96,8 @@ Run [50222594721](https://github.com/chrysaor/outlast/actions/runs/50222594721) 
 | catch-up, `together` | 6,098 events/s | 6,679 events/s | 1.10x |
 | catch-up, each event | 1,104 events/s | | A transaction and a position write for each event |
 | live, poll 50 ms | p50 28 ms, p99 54 ms | | Half the poll on average, as a poll gives |
+
+A step of a saga was measured later, in run [51392812741](https://github.com/chrysaor/outlast/actions/runs/51392812741) on 2026-12-24: 3,327/s, p99 3.64 ms, against 4,492/s, p99 2.60 ms, of the hand-written SQL, 1.35x. outlast sends five statements for it, one for each thing it writes and one for the lock.
 
 Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
 

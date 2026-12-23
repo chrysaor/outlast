@@ -3,6 +3,11 @@ name: Bench
 on:
   workflow_dispatch:
     inputs:
+      job:
+        description: One job to run, or all
+        type: choice
+        options: [all, outbox, compare, parts, kurrent]
+        default: all
       rounds:
         description: Rounds of each mode, the median is reported
         type: number
@@ -30,6 +35,7 @@ concurrency:
 
 jobs:
   outbox:
+    if: inputs.job == 'all' || inputs.job == 'outbox'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -53,6 +59,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   compare:
+    if: inputs.job == 'all' || inputs.job == 'compare'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -81,6 +88,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   parts:
+    if: inputs.job == 'all' || inputs.job == 'parts'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -103,6 +111,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   kurrent:
+    if: inputs.job == 'all' || inputs.job == 'kurrent'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

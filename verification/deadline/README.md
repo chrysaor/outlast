@@ -10,11 +10,11 @@ Java 11 or newer, and `tla2tools.jar` from the [releases of the TLA+ tools](http
 TLA2TOOLS=/path/to/tla2tools.jar verification/deadline/check.sh
 ```
 
-It runs 8 configurations in about 10 s and fails when one ends otherwise than expected. It is not part of `make verify` or CI.
+It runs 12 configurations in about 25 s and fails when one ends otherwise than expected. It is not part of `make verify` or CI.
 
 ## Bounds
 
-One or two deadlines, one or two workers, batches of one or two, one or two attempts, and three to five claims in all. `Expiry` turns on leases that end before the worker is done; `Cancel` turns on `cancel` by callers at any time. A handler may succeed, fail or return `Leave` at every attempt. `Bug` names a fault put into the model on purpose, to show that a property can fail.
+One or two deadlines, one or two workers, batches of one or two, one or two attempts, and three to five claims in all. `Expiry` turns on leases that end before the worker is done; `Extension` lets a worker extend the lease of what it works on: `inTime` keeps that lease from ending, `late` lets it end first. `Cancel` turns on `cancel` by callers at any time. A handler may succeed, fail or return `Leave` at every attempt. `Bug` names a fault put into the model on purpose, to show that a property can fail.
 
 ## How the model maps to the code
 
@@ -29,6 +29,7 @@ One or two deadlines, one or two workers, batches of one or two, one or two atte
 | `LeaveIt` | `leave`: the attempt is given back when the token still matches |
 | `Crash` | The worker stops between two statements: its transaction rolls back and its deadlines wait for their lease |
 | `CancelIt` | `cancel`: `DELETE FROM outlast_deadline WHERE id = $1`, which waits for the lock of a worker that deletes the same row |
+| `Extend` | `extend`: one statement writes a new lease for the deadlines the worker is still working on that name its token, also when their lease ended and nobody took them |
 | `Expire` | `lease_until <= now()` |
 
 The model leaves out due times and backoff (any due deadline can be claimed at any time), `retry` of a failed deadline, the pauses of `run_together` before it gives up on a locked row, kinds, and the content of payloads.
@@ -41,12 +42,16 @@ The model leaves out due times and backoff (any due deadline can be claimed at a
 | `NothingAfterCancel` | The work of a handler does not commit for a deadline that a caller cancelled | Always |
 | `RunsWithinAttempts` | A handler runs at most `max_attempts` times for a deadline | Always |
 | `FailsOnlySpent` | A deadline is marked failed only after it used all its attempts | Always |
+| `OneRunner` | No two workers work on one deadline at the same time | Only while each lease is extended in time |
 
 ## Configurations
 
 | Name | Expected |
 | --- | --- |
 | one-by-one, batches, attempts | No violation |
+| extended | No violation, `OneRunner` included |
+| extended-late | No violation of the four properties that always hold |
+| not-extended, extended-too-late | `OneRunner` violated: a lease ends while its worker works, and another worker runs the deadline too |
 | settles | `NeverSettles` violated: every deadline can complete |
 | bug-no-fence | `HandledOnce` violated: a worker that commits without the token-matched delete commits the work of a deadline that another worker took over after its lease ended |
 | bug-no-fence-cancel | `NothingAfterCancel` violated: the same worker commits the work of a deadline that was cancelled |

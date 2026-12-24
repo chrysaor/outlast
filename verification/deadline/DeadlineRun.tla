@@ -1,7 +1,7 @@
 ---- MODULE DeadlineRun ----
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS ND, NW, Batch, MaxAttempts, MaxClaims, Expiry, Cancel, Bug
+CONSTANTS ND, NW, Batch, MaxAttempts, MaxClaims, Expiry, Extension, Cancel, Bug
 
 Ds == 1..ND
 Workers == 1..NW
@@ -162,8 +162,22 @@ CancelIt(d) ==
     /\ cancelled' = cancelled \cup {d}
     /\ UNCHANGED <<claims, pc, tok, mine, alone, cur, done, ranOverMax, lateEffect>>
 
+Working(w) ==
+    CASE pc[w] = "batch" -> Live(w)
+      [] pc[w] = "alone" -> alone[w]
+      [] pc[w] = "ran" -> alone[w] \cup {cur[w]}
+      [] OTHER -> {}
+
+Extend(w) ==
+    /\ Extension # "none"
+    /\ \E d \in Working(w) : Held(w, d) /\ rows[d].expired
+    /\ rows' = [d \in Ds |-> IF d \in Working(w) /\ Held(w, d)
+                             THEN [rows[d] EXCEPT !.expired = FALSE] ELSE rows[d]]
+    /\ UNCHANGED <<claims, pc, tok, mine, alone, cur, done, cancelled, ranOverMax, lateEffect>>
+
 Expire(d) ==
     /\ Expiry
+    /\ Extension = "inTime" => ~\E w \in Workers : d \in Working(w) /\ Held(w, d)
     /\ rows[d].present
     /\ rows[d].token # 0
     /\ ~rows[d].expired
@@ -173,7 +187,7 @@ Expire(d) ==
 Next ==
     \/ \E w \in Workers :
         \/ Claim(w) \/ BatchFails(w) \/ BatchCommits(w) \/ BatchPartial(w)
-        \/ Commit(w) \/ Finish(w) \/ Crash(w)
+        \/ Extend(w) \/ Commit(w) \/ Finish(w) \/ Crash(w)
         \/ \E d \in Ds : FailSpent(w, d) \/ Run(w, d) \/ Retry(w, d) \/ LeaveIt(w, d)
     \/ \E d \in Ds : CancelIt(d) \/ Expire(d)
 
@@ -182,6 +196,9 @@ HandledOnce == \A d \in Ds : done[d] <= 1
 NothingAfterCancel == ~lateEffect
 
 RunsWithinAttempts == ~ranOverMax
+
+OneRunner ==
+    \A v, w \in Workers : v # w => Working(v) \cap Working(w) = {}
 
 Settled == \A d \in Ds : done[d] = 1 \/ rows[d].failed \/ d \in cancelled
 

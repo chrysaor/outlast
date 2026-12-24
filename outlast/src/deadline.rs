@@ -3,6 +3,8 @@
 
 use crate::Migration;
 use std::future::Future;
+use std::pin::pin;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 pub use crate::worker::{Backoff, BoxError, Panicked, Panics};
@@ -374,6 +376,40 @@ pub struct WorkerConfig {
     /// batch in a few statements; the default still runs the handlers one
     /// after another, within one lease.
     pub batch: u32,
+    /// How long a worker keeps deadlines whose handlers are still running,
+    /// `None`, the default, for a lease that is never extended.
+    ///
+    /// With `Some(time)` the worker writes `now() + lease` again every third
+    /// of [`WorkerConfig::lease`] for the deadlines it is still working on,
+    /// in one statement. A handler can then run longer than the lease, and
+    /// the deadline of a worker that died still waits no longer than the
+    /// lease. A `time` less than a third of the lease above it extends
+    /// nothing.
+    ///
+    /// The worker stops extending so that the last lease ends about `time`
+    /// after it took the deadlines, and a handler that hangs then loses its
+    /// deadline to another worker. It counts extensions, by a timer of the
+    /// process, so `time` is not exact. With [`WorkerConfig::batch`] above 1
+    /// it covers the batch and the deadlines that run alone after it.
+    ///
+    /// The pool needs one connection more than
+    /// [`WorkerConfig::concurrency`], for the time of a statement. Its
+    /// connections must default to `READ COMMITTED`: at another level the
+    /// worker extends nothing and logs a warning. A handler that blocks its
+    /// thread stops the extension too. When no extension succeeds within a
+    /// lease, another worker takes the deadline and this one goes on until
+    /// its result is rejected, as without this field.
+    pub extend_up_to: Option<Duration>,
+}
+
+impl WorkerConfig {
+    fn extensions(&self) -> u128 {
+        let every = (self.lease / 3).as_nanos();
+        self.extend_up_to
+            .map(|time| time.saturating_sub(self.lease).as_nanos())
+            .and_then(|beyond| beyond.checked_div(every))
+            .unwrap_or(0)
+    }
 }
 
 impl Default for WorkerConfig {
@@ -388,6 +424,7 @@ impl Default for WorkerConfig {
             },
             concurrency: 1,
             batch: 1,
+            extend_up_to: None,
         }
     }
 }
@@ -468,6 +505,30 @@ struct Claim {
     lease_token: Uuid,
 }
 
+struct Held {
+    lease_token: Uuid,
+    working: Mutex<Vec<Uuid>>,
+}
+
+impl Held {
+    fn of(claims: &[Claim]) -> Held {
+        Held {
+            lease_token: claims
+                .first()
+                .map_or(Uuid::nil(), |claim| claim.lease_token),
+            working: Mutex::new(claims.iter().map(|claim| claim.deadline.id.0).collect()),
+        }
+    }
+
+    fn working(&self) -> MutexGuard<'_, Vec<Uuid>> {
+        self.working.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn ended(&self, id: DeadlineId) {
+        self.working().retain(|working| *working != id.0);
+    }
+}
+
 impl<H: DeadlineHandler> DeadlineWorker<H> {
     /// A worker that takes deadlines from `pool`.
     pub fn new(pool: PgPool, handler: H, config: WorkerConfig) -> Self {
@@ -498,7 +559,74 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
         let Some(claim) = self.claim(1).await?.0.pop() else {
             return Ok(None);
         };
-        self.finish(claim, outliving_panics).await.map(Some)
+        let held = Held::of(std::slice::from_ref(&claim));
+        self.extending(&held, self.finish(claim, outliving_panics))
+            .await
+            .map(Some)
+    }
+
+    async fn extending<T>(&self, held: &Held, work: impl Future<Output = T>) -> T {
+        let extensions = self.config.extensions();
+        if extensions == 0 {
+            return work.await;
+        }
+        let mut work = pin!(work);
+        tokio::select! {
+            biased;
+            () = self.extend(held, extensions) => {}
+            done = &mut work => return done,
+        }
+        work.await
+    }
+
+    async fn extend(&self, held: &Held, extensions: u128) {
+        let every = self.config.lease / 3;
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        for _ in 0..extensions {
+            ticks.tick().await;
+            let mut conn = match tokio::time::timeout(every, self.pool.acquire()).await {
+                Ok(Ok(conn)) => conn,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "the lease of the running deadlines was not extended");
+                    continue;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "the lease of the running deadlines was not extended: the pool needs one connection more than the concurrency of the worker"
+                    );
+                    continue;
+                }
+            };
+            let working = held.working().clone();
+            let extended = sqlx::query_scalar::<_, bool>(
+                "WITH extended AS ( \
+                     UPDATE outlast_deadline SET lease_until = now() + make_interval(secs => $3) \
+                     WHERE current_setting('transaction_isolation') = 'read committed' \
+                       AND id = ANY(ARRAY( \
+                           SELECT id FROM outlast_deadline \
+                           WHERE id = ANY($1) AND lease_token = $2 \
+                           FOR UPDATE SKIP LOCKED))) \
+                 SELECT current_setting('transaction_isolation') = 'read committed'",
+            )
+            .bind(working)
+            .bind(held.lease_token)
+            .bind(self.config.lease.as_secs_f64())
+            .fetch_one(&mut *conn)
+            .await;
+            match extended {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(
+                        "a lease is extended only at READ COMMITTED; the pool of this deadline worker defaults to another isolation level"
+                    );
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the lease of the running deadlines was not extended");
+                }
+            }
+        }
     }
 
     async fn steps(&self) -> Result<Duration, sqlx::Error> {
@@ -509,15 +637,22 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
         if claims.is_empty() {
             return Ok(next.unwrap_or(Duration::MAX));
         }
+        let held = Held::of(&claims);
         let mut batches = Vec::new();
         let mut claims = claims.into_iter().peekable();
         while claims.peek().is_some() {
             batches.push(claims.by_ref().take(batch).collect::<Vec<_>>());
         }
-        let finished = futures_util::future::join_all(
-            batches.into_iter().map(|batch| self.finish_many(batch)),
-        )
-        .await;
+        let finished = self
+            .extending(
+                &held,
+                futures_util::future::join_all(
+                    batches
+                        .into_iter()
+                        .map(|batch| self.finish_many(batch, &held)),
+                ),
+            )
+            .await;
         for result in finished.into_iter().flatten() {
             if let Err(error) = result {
                 tracing::warn!(%error, "outlast deadline step failed");
@@ -526,13 +661,17 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
         Ok(Duration::ZERO)
     }
 
-    async fn finish_many(&self, claims: Vec<Claim>) -> Vec<Result<Outcome, sqlx::Error>> {
+    async fn finish_many(
+        &self,
+        claims: Vec<Claim>,
+        held: &Held,
+    ) -> Vec<Result<Outcome, sqlx::Error>> {
         let (claims, spent): (Vec<_>, Vec<_>) = claims
             .into_iter()
             .partition(|claim| claim.deadline.attempt <= self.config.max_attempts);
         let mut outcomes = Vec::with_capacity(claims.len() + spent.len());
         for claim in spent {
-            outcomes.push(self.finish(claim, true).await);
+            outcomes.push(self.finish_one(claim, held).await);
         }
         let alone = if claims.len() > 1 {
             match self.run_together(&claims).await {
@@ -545,16 +684,19 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
                     return outcomes;
                 }
                 Ok(Some(still_held)) => {
-                    let (held, lost): (Vec<_>, Vec<_>) = claims
+                    let (kept, lost): (Vec<_>, Vec<_>) = claims
                         .into_iter()
                         .partition(|claim| still_held.contains(&claim.deadline.id.0));
                     outcomes.extend(
                         lost.iter()
                             .map(|claim| Ok(Outcome::Fenced(claim.deadline.id))),
                     );
-                    held
+                    kept
                 }
                 Err(error) => {
+                    for claim in &claims {
+                        held.ended(claim.deadline.id);
+                    }
                     outcomes.push(Err(error));
                     return outcomes;
                 }
@@ -563,9 +705,16 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
             claims
         };
         for claim in alone {
-            outcomes.push(self.finish(claim, true).await);
+            outcomes.push(self.finish_one(claim, held).await);
         }
         outcomes
+    }
+
+    async fn finish_one(&self, claim: Claim, held: &Held) -> Result<Outcome, sqlx::Error> {
+        let id = claim.deadline.id;
+        let outcome = self.finish(claim, true).await;
+        held.ended(id);
+        outcome
     }
 
     async fn run_together(&self, claims: &[Claim]) -> Result<Option<Vec<Uuid>>, sqlx::Error> {
@@ -801,5 +950,32 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
         } else {
             Ok(Outcome::Fenced(claim.deadline.id))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_extension_leaves_a_whole_lease_before_extend_up_to() {
+        let extensions = |lease, up_to| {
+            let config = WorkerConfig {
+                lease: Duration::from_secs(lease),
+                extend_up_to: up_to,
+                ..WorkerConfig::default()
+            };
+            config.extensions()
+        };
+        let seconds = |n| Some(Duration::from_secs(n));
+
+        assert_eq!(extensions(30, None), 0);
+        assert_eq!(extensions(30, seconds(0)), 0);
+        assert_eq!(extensions(30, seconds(30)), 0);
+        assert_eq!(extensions(30, seconds(39)), 0);
+        assert_eq!(extensions(30, seconds(40)), 1);
+        assert_eq!(extensions(30, seconds(600)), 57);
+        assert_eq!(extensions(0, seconds(600)), 0);
+        assert!(extensions(30, Some(Duration::MAX)) > u128::from(u32::MAX));
     }
 }

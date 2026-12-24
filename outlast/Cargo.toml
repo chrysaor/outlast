@@ -58,6 +58,10 @@ name = "deadline"
 required-features = ["deadline"]
 
 [[test]]
+name = "deadline_lease"
+required-features = ["deadline"]
+
+[[test]]
 name = "saga"
 required-features = ["saga"]
 

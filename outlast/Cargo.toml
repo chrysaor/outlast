@@ -148,6 +148,10 @@ name = "isolation"
 required-features = ["saga", "projection"]
 
 [[test]]
+name = "failover"
+required-features = ["saga", "projection"]
+
+[[test]]
 name = "clock"
 required-features = ["saga", "projection"]
 

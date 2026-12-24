@@ -91,6 +91,13 @@ No module moves work it gave up on to another table.
 - The table names are fixed. outlast takes no prefix and no schema name: set the `search_path` of the connections.
 - A copy of `outlast_event` into another server keeps its transaction numbers. Before you append there, the transaction counter of the new server must be above the highest of them, see [The table of the events docs](docs/events.md#the-table).
 
+## Failover and replicas
+
+- A commit that the promoted server never got is gone, as for every table of yours. What one transaction wrote is gone together: a message, a deadline or an event never stays without the business change it was written with. When the replica is synchronous, no commit that returned is lost, and the workers go on once their pools reach the promoted server. `tests/failover.rs`: `running_workers_go_on_after_a_failover_and_lose_nothing_that_a_synchronous_replica_has`.
+- When the replica was behind, work whose end was lost is done again: a message is sent again, a deadline runs again, and the inbox takes a message it had recorded for a new one. So a receiver in this database that saw a message before the failover handles it again, and its first effect in the database is gone with the record. A receiver elsewhere needs the message id. `tests/failover.rs`: `a_failover_to_a_replica_that_was_behind_undoes_whole_transactions_and_repeats_their_work`.
+- After such a failover a `Position` that you keep outside the database can be above the positions of new events, because the promoted server uses the lost transaction numbers again. `read_all` after it then passes those events without a word. Keep the position in the database of the events, as projections and relays do, or read again from a position older than the failover. `tests/failover.rs`: `a_position_kept_outside_the_database_can_pass_events_written_after_a_failover_that_lost_some`.
+- A replica takes no writes, so no worker runs on it: each step answers the error 25006 and is tried again. `read_all`, `projection::status`, `outbox::waiting` and `deadline::overdue` work there and answer what the replica has. `tests/failover.rs`: `the_calls_that_only_read_work_on_a_replica_and_the_workers_do_not`.
+
 ## Locks
 
 - A runner that took a projection over does not interrupt a handler of the runner before it that is still at work. Where both write the same row it waits for that transaction to end.
@@ -139,6 +146,6 @@ What the source says:
 These limits and assumptions are read from the source. No test shows them.
 
 - The clock of a server is never moved. `tests/clock.rs` puts a `now()` of its own before that of PostgreSQL and moves that one, so it shows what outlast does with the time it reads, and not what PostgreSQL does.
-- The tests run at `READ COMMITTED` but those of `tests/isolation.rs`, one of `tests/deadline_lease.rs` and three appends of `tests/events.rs`. The tests run on one minor version of each PostgreSQL major version from 15 to 19, and no older one. No test runs against a replica or through a failover.
+- The tests run at `READ COMMITTED` but those of `tests/isolation.rs`, one of `tests/deadline_lease.rs` and three appends of `tests/events.rs`. The tests run on one minor version of each PostgreSQL major version from 15 to 19, and no older one. The replica of `tests/failover.rs` follows by streaming replication. No test runs through a tool or a cloud service that fails over by itself, or with two servers that take writes at once.
 - The tests of two releases on one database run the current code beside the last release only, not beside an older one.
 - No test measures a delay under load.

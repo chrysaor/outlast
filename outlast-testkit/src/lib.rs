@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use testcontainers::core::{IntoContainerPort, WaitFor};
+use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
@@ -43,11 +43,7 @@ impl Postgres {
             command.push("-c".to_owned());
             command.push(format!("{name}={value}"));
         }
-        let tag = std::env::var("OUTLAST_POSTGRES")
-            .ok()
-            .filter(|tag| !tag.is_empty())
-            .unwrap_or_else(|| IMAGE.to_owned());
-        let container = GenericImage::new("postgres", &tag)
+        let container = GenericImage::new("postgres", &image())
             .with_wait_for(WaitFor::message_on_stderr(READY))
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .with_mapped_port(free_port(), 5432.tcp())
@@ -78,12 +74,163 @@ impl Postgres {
 
     /// A new pool, as one process of a service would hold.
     pub async fn pool(&self) -> PgPool {
-        PgPoolOptions::new()
-            .max_connections(8)
-            .connect(&self.url)
-            .await
-            .expect("pool connects")
+        connected(&self.url).await
     }
+}
+
+/// A PostgreSQL server and a replica that follows it by streaming
+/// replication, both in one container, removed on drop.
+pub struct Replicated {
+    container: ContainerAsync<GenericImage>,
+    primary: String,
+    replica: String,
+}
+
+impl Replicated {
+    /// Starts a server, applies `migrations` in order, and starts a replica
+    /// of it. When `synchronous` is set, a commit returns only after the
+    /// replica has it on disk.
+    pub async fn start(
+        migrations: impl IntoIterator<Item = &'static str>,
+        synchronous: bool,
+    ) -> Replicated {
+        let container = GenericImage::new("postgres", &image())
+            .with_wait_for(WaitFor::message_on_stderr(READY))
+            .with_wait_for(WaitFor::message_on_stdout(READY))
+            .with_mapped_port(free_port(), 5432.tcp())
+            .with_mapped_port(free_port(), 5433.tcp())
+            .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
+            .with_cmd([
+                "sh",
+                "-c",
+                "docker-entrypoint.sh postgres & exec tail -f /dev/null",
+            ])
+            .start()
+            .await
+            .expect("postgres container starts");
+        let host = container.get_host().await.expect("container host");
+        let mut urls = Vec::new();
+        for port in [5432, 5433] {
+            let port = container
+                .get_host_port_ipv4(port)
+                .await
+                .expect("container port");
+            urls.push(format!("postgres://postgres@{host}:{port}/postgres"));
+        }
+        let pair = Replicated {
+            container,
+            replica: urls.pop().expect("a url"),
+            primary: urls.pop().expect("a url"),
+        };
+        let pool = pair.primary().await;
+        for sql in migrations {
+            sqlx::raw_sql(sql)
+                .execute(&pool)
+                .await
+                .expect("migration applies");
+        }
+        pair.shell(
+            "pg_basebackup -h /var/run/postgresql -R -c fast -D /tmp/replica && \
+             pg_ctl start -w -D /tmp/replica -l /tmp/replica.log -o '-p 5433'",
+        )
+        .await;
+        if synchronous {
+            for sql in [
+                "ALTER SYSTEM SET synchronous_standby_names = '*'",
+                "SELECT pg_reload_conf()",
+            ] {
+                sqlx::raw_sql(sql).execute(&pool).await.expect("setting");
+            }
+        }
+        let state = if synchronous { "sync" } else { "async" };
+        eventually("the replica to follow", || async {
+            let following: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_replication \
+                 WHERE state = 'streaming' AND sync_state = $1)",
+            )
+            .bind(state)
+            .fetch_one(&pool)
+            .await
+            .expect("replication state");
+            following.then_some(())
+        })
+        .await;
+        pool.close().await;
+        pair
+    }
+
+    /// A new pool on the server that takes writes at the start.
+    pub async fn primary(&self) -> PgPool {
+        connected(&self.primary).await
+    }
+
+    /// A new pool on the replica, which takes writes after
+    /// [`Replicated::fail_over`].
+    pub async fn replica(&self) -> PgPool {
+        connected(&self.replica).await
+    }
+
+    /// Cuts the replica off, so that it gets nothing that commits after
+    /// this returns.
+    pub async fn cut_off(&self) {
+        let (primary, replica) = (self.primary().await, self.replica().await);
+        for sql in [
+            "ALTER SYSTEM SET primary_conninfo = ''",
+            "SELECT pg_reload_conf()",
+        ] {
+            sqlx::raw_sql(sql).execute(&replica).await.expect("setting");
+        }
+        eventually("the replica to be cut off", || async {
+            let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_replication")
+                .fetch_one(&primary)
+                .await
+                .expect("replication state");
+            (left == 0).then_some(())
+        })
+        .await;
+    }
+
+    /// Kills the first server without a shutdown and promotes the replica.
+    pub async fn fail_over(&self) {
+        self.shell(
+            "pg_ctl stop -m immediate -w -D \"$PGDATA\" && pg_ctl promote -w -D /tmp/replica",
+        )
+        .await;
+    }
+
+    async fn shell(&self, script: &str) {
+        let mut ran = self
+            .container
+            .exec(ExecCommand::new([
+                "su", "postgres", "-s", "/bin/sh", "-c", script,
+            ]))
+            .await
+            .expect("the command starts");
+        let out = ran.stdout_to_vec().await.expect("the output is read");
+        let err = ran.stderr_to_vec().await.expect("the output is read");
+        assert_eq!(
+            ran.exit_code().await.expect("the command ends"),
+            Some(0),
+            "{}{}",
+            String::from_utf8_lossy(&out),
+            String::from_utf8_lossy(&err)
+        );
+    }
+}
+
+fn image() -> String {
+    std::env::var("OUTLAST_POSTGRES")
+        .ok()
+        .filter(|tag| !tag.is_empty())
+        .unwrap_or_else(|| IMAGE.to_owned())
+}
+
+async fn connected(url: &str) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(8)
+        .connect(url)
+        .await
+        .expect("pool connects")
 }
 
 /// The plan that PostgreSQL makes for `sql` when it does not know the

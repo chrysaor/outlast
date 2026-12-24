@@ -80,7 +80,7 @@ async fn follow(pool: &PgPool, mut after: Position) -> Result<Position, sqlx::Er
 }
 ```
 
-`Position::parts` gives the two numbers of a position to store, and `Position::from_parts` makes the position from them.
+`Position::parts` gives the two numbers of a position to store, and `Position::from_parts` makes the position from them. Store them in the database of the events: a position kept elsewhere can pass new events after a failover that lost commits, see [LIMITS.md](https://github.com/chrysaor/outlast/blob/main/outlast/LIMITS.md#failover-and-replicas).
 
 ## The table
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["outlast", "outlast-bench", "outlast-testkit"]
+members = ["outlast", "outlast-abort", "outlast-bench", "outlast-testkit"]
 
 [workspace.package]
 edition = "2024"

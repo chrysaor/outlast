@@ -145,4 +145,13 @@ required-features = ["saga"]
 
 [[test]]
 name = "isolation"
+required-features = ["saga", "projection"]
+
+[[test]]
+name = "clock"
+required-features = ["saga", "projection"]
+
+[[test]]
+name = "abort"
 required-features = ["saga"]
+

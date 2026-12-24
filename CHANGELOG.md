@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `WorkerConfig::extend_up_to` lets a deadline worker extend the lease of the deadlines it is still working on, up to a time you set. A handler can then run longer than the lease, and a deadline whose worker died waits one lease and not the time of the slowest handler. It is `None` by default, and then nothing changes.
-- LIMITS.md says that two runners of one projection whose work takes longer than the lease can stop each other.
+- LIMITS.md says that two runners of one projection whose work takes longer than the lease can stop each other, and that a projection taken over at `REPEATABLE READ` or `SERIALIZABLE` answers `Outcome::Stopped` in place of `Outcome::Fenced`. Tests now show these limits, what a clock that is set forward or back does, and what is left after a panic in a build with `panic = "abort"`.
 
 ## [0.7.3] - 2026-12-24
 

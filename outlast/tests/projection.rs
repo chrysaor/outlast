@@ -753,3 +753,46 @@ async fn a_part_passes_the_events_of_other_parts_without_a_transaction_for_each(
         after - before
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_runners_whose_handlers_outlast_the_lease_reject_each_other_and_the_projection_stays() {
+    let db = database().await;
+    let pool = db.pool().await;
+    read(&pool, "a", 1).await;
+    let start = |pages: Pages| {
+        let runner = runner(&pool, "pages", pages);
+        tokio::spawn(async move { runner.run_once().await.unwrap() })
+    };
+    let end_lease = || async {
+        sqlx::query("UPDATE outlast_projection SET lease_until = now() - interval '1 minute'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let (pages, mut gate) = Pages::into(OLD).waiting();
+    let mut entered = pages.entered.clone();
+    let mut working = start(pages);
+    within("the first runner to enter its handler", entered.notified()).await;
+
+    for _ in 0..4 {
+        end_lease().await;
+        let (pages, next_gate) = Pages::into(OLD).waiting();
+        entered = pages.entered.clone();
+        let next = start(pages);
+        within("the next runner to enter its handler", entered.notified()).await;
+        gate.notify_one();
+        let late = within("the late runner to finish", working).await.unwrap();
+        assert_eq!(late, Some(Outcome::Fenced));
+        (gate, working) = (next_gate, next);
+    }
+    let stuck = status(&pool, "pages").await.unwrap().unwrap();
+    let written = rows(&pool, OLD).await;
+    gate.notify_one();
+    let last = within("the last runner to finish", working).await.unwrap();
+
+    assert_eq!((stuck.applied, stuck.failures, stuck.lag_events), (0, 0, 1));
+    assert_eq!(stuck.position, Position::START);
+    assert!(written.is_empty());
+    assert!(matches!(last, Some(Outcome::Applied { events: 1, .. })));
+    assert_eq!(rows(&pool, OLD).await, [("a".to_owned(), 1)]);
+}

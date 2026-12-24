@@ -174,7 +174,7 @@ A minor release can add these, so none of them holds 1.0 back. None is promised:
 - A wake for deadline workers, as `wake_on_notify` gives one to dispatchers.
 - A lease that is extended while a send runs, as `WorkerConfig::extend_up_to` does for a handler (issue 102).
 - Snapshots for `events::load`.
-- A test for each line of "What no test covers" in LIMITS.md that a test can reach, such as two publishers that deadlock and a build with `panic = "abort"`.
+- A test for each line of "What no test covers" in LIMITS.md that a test can reach, such as a failover to a replica.
 
 ## Not planned
 

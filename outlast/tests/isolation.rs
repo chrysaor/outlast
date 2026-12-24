@@ -4,12 +4,15 @@ use std::time::Duration;
 use outlast::deadline::{
     Backoff, Deadline, DeadlineHandler, DeadlineWorker, WorkerConfig, schedule,
 };
+use outlast::events::{Expected, NewEvent, Position, Recorded, Stream, append, read_all};
 use outlast::inbox::{Receipt, receive};
 use outlast::outbox::{self, BoxError, Dispatcher, DispatcherConfig, Message, Transport, publish};
+use outlast::projection::{self, Projection, status};
+use outlast::relay::{self, Relay, Undelivered};
 use outlast::saga::{Delivery, Error, Saga, Step, deliver};
 use outlast_testkit::{Postgres, eventually, within};
 use sqlx::{PgConnection, PgPool};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use uuid::Uuid;
 
 const LEVELS: [&str; 2] = ["repeatable read", "serializable"];
@@ -294,5 +297,203 @@ async fn running_deadline_workers_commit_every_deadline_once() {
         ran.sort();
         notes.sort();
         assert_eq!(ran, notes, "{level}");
+    }
+}
+
+async fn append_notes(pool: &PgPool, notes: &[String]) {
+    for note in notes {
+        let mut tx = pool.begin().await.unwrap();
+        append(
+            &mut tx,
+            &Stream::new("note", "n1"),
+            Expected::Any,
+            &[NewEvent::new("noted", note).unwrap()],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    eventually("the events to show to a reader", || async {
+        let read = unless_it_failed_to_serialize(read_all(pool, Position::START, 100).await)?;
+        (read.len() == notes.len()).then_some(())
+    })
+    .await;
+}
+
+fn text(event: &Recorded) -> String {
+    event.payload.as_str().unwrap().to_owned()
+}
+
+#[derive(Clone, Default)]
+struct Notes {
+    delivered: Arc<Mutex<Vec<String>>>,
+    entered: Arc<Notify>,
+    release: Option<Arc<Notify>>,
+}
+
+impl Notes {
+    fn slow() -> Notes {
+        Notes {
+            release: Some(Arc::default()),
+            ..Notes::default()
+        }
+    }
+
+    async fn wait(&self) {
+        self.entered.notify_one();
+        if let Some(release) = &self.release {
+            release.notified().await;
+        }
+    }
+}
+
+impl Projection for Notes {
+    async fn apply(&self, conn: &mut PgConnection, event: &Recorded) -> Result<(), BoxError> {
+        record(conn, &text(event)).await?;
+        self.wait().await;
+        Ok(())
+    }
+}
+
+impl Relay for Notes {
+    async fn deliver(&self, events: &[Recorded]) -> Result<(), Undelivered> {
+        self.delivered
+            .lock()
+            .unwrap()
+            .extend(events.iter().map(text));
+        self.wait().await;
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn running_projections_and_relays_take_every_event_in_order() {
+    for level in LEVELS {
+        let db = database(level).await;
+        let pool = db.pool().await;
+        let notes: Vec<String> = (0..40).map(|n| format!("{n:02}")).collect();
+        append_notes(&pool, &notes).await;
+        let relayed = Notes::default();
+        let mut stops = Vec::new();
+        let mut running = Vec::new();
+        for _ in 0..3 {
+            let mut config = projection::RunnerConfig::default();
+            config.poll_interval = Duration::from_millis(20);
+            config.batch = 7;
+            let runner =
+                projection::Runner::new(db.pool().await, "notes", Notes::default(), config);
+            let (stop, stopped) = oneshot::channel::<()>();
+            stops.push(stop);
+            running.push(tokio::spawn(async move {
+                runner.run(async { drop(stopped.await) }).await;
+            }));
+            let mut config = relay::RunnerConfig::default();
+            config.poll_interval = Duration::from_millis(20);
+            config.batch = 7;
+            let runner = relay::Runner::new(db.pool().await, "relayed", relayed.clone(), config);
+            let (stop, stopped) = oneshot::channel::<()>();
+            stops.push(stop);
+            running.push(tokio::spawn(async move {
+                runner.run(async { drop(stopped.await) }).await;
+            }));
+        }
+
+        for name in ["notes", "relayed"] {
+            eventually("every event to be taken", || async {
+                let status = unless_it_failed_to_serialize(status(&pool, name).await)??;
+                (status.applied == 40).then_some(())
+            })
+            .await;
+        }
+        drop(stops);
+        for runner in running {
+            within("a runner to stop", runner).await.unwrap();
+        }
+
+        assert_eq!(effects(&pool).await, notes, "{level}");
+        assert_eq!(*relayed.delivered.lock().unwrap(), notes, "{level}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runner_that_was_taken_over_is_rejected_and_the_event_is_applied_once() {
+    for level in LEVELS {
+        let db = database(level).await;
+        let pool = db.pool().await;
+        append_notes(&pool, &["a".to_owned()]).await;
+        let (slow, slow_relay) = (Notes::slow(), Notes::slow());
+        let late_projection = tokio::spawn({
+            let runner = projection::Runner::new(
+                pool.clone(),
+                "notes",
+                slow.clone(),
+                projection::RunnerConfig::default(),
+            );
+            async move { runner.run_once().await }
+        });
+        let late_relay = tokio::spawn({
+            let runner = relay::Runner::new(
+                pool.clone(),
+                "relayed",
+                slow_relay.clone(),
+                relay::RunnerConfig::default(),
+            );
+            async move { runner.run_once().await }
+        });
+        within("the projection to start", slow.entered.notified()).await;
+        within("the relay to start", slow_relay.entered.notified()).await;
+        sqlx::query("UPDATE outlast_projection SET lease_until = now() - interval '1 minute'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let taken_projection = projection::Runner::new(
+            pool.clone(),
+            "notes",
+            Notes::default(),
+            projection::RunnerConfig::default(),
+        )
+        .run_once()
+        .await;
+        let taken_relay = relay::Runner::new(
+            pool.clone(),
+            "relayed",
+            Notes::default(),
+            relay::RunnerConfig::default(),
+        )
+        .run_once()
+        .await;
+        slow.release.as_ref().unwrap().notify_one();
+        slow_relay.release.as_ref().unwrap().notify_one();
+        let late_projection = within("the late projection", late_projection)
+            .await
+            .unwrap();
+        let late_relay = within("the late relay", late_relay).await.unwrap();
+
+        for taken in [taken_projection, taken_relay] {
+            assert!(
+                matches!(
+                    taken,
+                    Ok(Some(projection::Outcome::Applied { events: 1, .. }))
+                ),
+                "{level}: {taken:?}"
+            );
+        }
+        assert!(
+            matches!(
+                late_projection,
+                Ok(Some(projection::Outcome::Stopped { .. }))
+            ),
+            "{level}: {late_projection:?}"
+        );
+        assert!(
+            matches!(late_relay, Ok(Some(projection::Outcome::Fenced))),
+            "{level}: {late_relay:?}"
+        );
+        assert_eq!(effects(&pool).await, ["a"], "{level}");
+        for name in ["notes", "relayed"] {
+            let status = status(&pool, name).await.unwrap().unwrap();
+            assert_eq!((status.applied, status.failures), (1, 0), "{level} {name}");
+        }
     }
 }

@@ -1701,6 +1701,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "outlast-abort"
+version = "0.0.0"
+dependencies = [
+ "outlast 0.7.3",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
 name = "outlast-bench"
 version = "0.0.0"
 dependencies = [

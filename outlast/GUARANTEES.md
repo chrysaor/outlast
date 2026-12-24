@@ -29,7 +29,7 @@ The paths of the tests are relative to the `outlast` directory of the repository
 - The clock of the database moves forward at an even rate. The lease is one database time compared with a later one, so the clock of a worker plays no part.
 - A lease protects the row and nothing else. What a worker did outside the database before it learned that its lease ended has happened: a message was sent, a service was called.
 
-`tests/deadline.rs`: `a_deadline_is_due_by_the_database_clock` shows that a due time is the `now()` of the database plus the delay. No test moves the clock of the database, see [LIMITS.md](LIMITS.md#leases-and-clocks).
+`tests/deadline.rs`: `a_deadline_is_due_by_the_database_clock` shows that a due time is the `now()` of the database plus the delay. `tests/clock.rs` moves the `now()` that outlast reads, see [LIMITS.md](LIMITS.md#leases-and-clocks).
 
 ## What your code must make idempotent
 

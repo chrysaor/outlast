@@ -28,7 +28,7 @@ outlast stands on the transactional outbox pattern and on Pat Helland's *Life be
 | `events` | An append commits with your transaction, at the version you expect. One event is stored for each event id. A reader that follows `read_all` sees each committed event once, in one order that never changes | `read_all` follows the order in which transactions began, not the order of their commits. A transaction that stays open holds every reader back. No snapshots and no subscriptions |
 | `projection` | A named projection keeps its position in the transaction that wrote its rows, so an event is applied once. One runner holds a projection at a time, by a lease. An event the handler refuses stops the projection there and is counted | At least once to the handler. One runner, one event at a time. A read model is rebuilt under a new name, never in place |
 
-Every part relies on one PostgreSQL database and on the transaction you pass. A send or a handler must finish within its lease, unless a deadline worker extends it with `WorkerConfig::extend_up_to`.
+Every part relies on one PostgreSQL database and on the transaction you pass. A send or a handler must finish within its lease, unless you enable renewal with `DispatcherConfig::extend_up_to` or `WorkerConfig::extend_up_to`.
 
 [GUARANTEES.md](https://github.com/chrysaor/outlast/blob/main/outlast/GUARANTEES.md) says what each part guarantees and names the test that shows each guarantee. [LIMITS.md](https://github.com/chrysaor/outlast/blob/main/outlast/LIMITS.md) says where it stops.
 

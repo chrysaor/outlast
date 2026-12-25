@@ -299,3 +299,26 @@ async fn a_worker_with_nothing_to_do_sends_one_or_two_statements_at_each_poll() 
     })
     .await;
 }
+
+#[tokio::test]
+async fn enabling_extensions_adds_no_statement_to_a_short_send() {
+    let (_db, pool) = counting().await;
+    let mut counts = Vec::new();
+    for cap in [None, Some(Duration::from_secs(600))] {
+        let mut options = DispatcherConfig::default();
+        options.extend_up_to = cap;
+        let dispatcher = Dispatcher::new(pool.clone(), Nothing, options);
+        outbox::publish(&pool, "w1", "charged", &1).await.unwrap();
+        sqlx::query("UPDATE outlast_outbox SET available_at = now() - interval '1 minute'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (result, count) = sent_by(&pool, dispatcher.run_once()).await;
+        assert!(matches!(
+            result.unwrap(),
+            Some(outbox::Outcome::Delivered(_))
+        ));
+        counts.push(count);
+    }
+    assert_eq!(counts[0], counts[1]);
+}

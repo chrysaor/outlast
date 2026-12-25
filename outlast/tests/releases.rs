@@ -715,3 +715,42 @@ async fn rows_written_before_the_later_migrations_are_read_after_them() {
         .unwrap();
     assert_eq!(state, json!({"total": 7}));
 }
+
+#[tokio::test]
+async fn the_last_release_respects_an_extended_lease_and_recovers_after_the_sender_stops() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = released::outbox::publish(&pool, "k", "note", "one")
+        .await
+        .unwrap();
+    run(
+        &pool,
+        "UPDATE outlast_outbox SET available_at = now() - interval '1 minute'",
+    )
+    .await;
+    let work = Work::of("current").held_until(&Arc::new(Notify::new()));
+    let entered = work.entered.clone();
+    let mut options = current::outbox::DispatcherConfig::default();
+    options.lease = Duration::from_millis(900);
+    options.extend_up_to = Some(LEASE);
+    let new = current::outbox::Dispatcher::new(pool.clone(), work, options);
+    let old = released::dispatcher(&pool, Work::of("released"));
+    let task = tokio::spawn(async move { new.run_once().await });
+    within("new dispatcher to send", entered.notified()).await;
+    let version = || {
+        sqlx::query_scalar::<_, String>("SELECT xmin::text FROM outlast_outbox").fetch_one(&pool)
+    };
+    let before = version().await.unwrap();
+    eventually("new dispatcher to extend", || async {
+        (version().await.unwrap() != before).then_some(())
+    })
+    .await;
+    assert!(old.run_once().await.unwrap().is_none());
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let result = eventually("old dispatcher to take over", || async {
+        old.run_once().await.unwrap()
+    })
+    .await;
+    assert_eq!(result, released::outbox::Outcome::Delivered(id));
+}

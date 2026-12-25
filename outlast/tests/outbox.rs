@@ -1611,3 +1611,117 @@ fn a_message_for_a_test_of_a_transport_needs_no_database() {
     assert_eq!(message.payload::<i64>().unwrap(), 300);
     assert_eq!(message.attempt, 1);
 }
+
+async fn lease_version(pool: &PgPool) -> (Uuid, String) {
+    sqlx::query_as(
+        "SELECT lease_token, xmin::text FROM outlast_outbox WHERE lease_token IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_dispatcher_extends_a_send_even_while_draining_on_shutdown() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = publish(&pool, "key", "note", "1").await.unwrap();
+    publish(&pool, "key", "note", "2").await.unwrap();
+    make_available(&pool).await;
+    let wire = FirstHeld::default();
+    let mut options = config(Duration::from_millis(600));
+    options.extend_up_to = Some(Duration::from_secs(30));
+    options.poll_interval = Duration::from_secs(60);
+    let running = Running::start(Dispatcher::new(pool.clone(), wire.clone(), options));
+    within("send", wire.entered.notified()).await;
+    running.stop.send(()).unwrap();
+    let (token, mut version) = lease_version(&pool).await;
+    for _ in 0..4 {
+        version = eventually("another extension", || async {
+            let (held, next) = lease_version(&pool).await;
+            assert_eq!(held, token);
+            (next != version).then_some(next)
+        })
+        .await;
+    }
+    assert!(!cancel(&pool, id).await.unwrap());
+    let other = Dispatcher::new(pool.clone(), wire.clone(), DispatcherConfig::default());
+    assert!(other.run_once().await.unwrap().is_none());
+    wire.release.notify_one();
+    within("shutdown", running.ran).await.unwrap();
+    other.run_once().await.unwrap().unwrap();
+    assert_eq!(wire.sent(), ["1", "2"]);
+}
+
+#[tokio::test]
+async fn run_once_stops_extending_a_hung_send_and_is_fenced() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = publish(&pool, "key", "note", "1").await.unwrap();
+    make_available(&pool).await;
+    let wire = FirstHeld::default();
+    let mut options = config(Duration::from_millis(600));
+    options.extend_up_to = Some(Duration::from_millis(950));
+    let first = Dispatcher::new(pool.clone(), wire.clone(), options);
+    let task = tokio::spawn(async move { first.run_once().await.unwrap() });
+    within("send", wire.entered.notified()).await;
+    let (token, version) = lease_version(&pool).await;
+    eventually("extension", || async {
+        let (held, next) = lease_version(&pool).await;
+        assert_eq!(held, token);
+        (version != next).then_some(())
+    })
+    .await;
+    let other = Dispatcher::new(pool.clone(), wire.clone(), DispatcherConfig::default());
+    assert_eq!(takes_over(&other).await, Outcome::Delivered(id));
+    wire.release.notify_one();
+    assert_eq!(task.await.unwrap(), Some(Outcome::Fenced(id)));
+}
+
+#[tokio::test]
+async fn a_dispatcher_extends_its_sends_together_skipping_locked_and_reclaimed_rows() {
+    let db = database().await;
+    let pool = db.pool().await;
+    for key in ["a", "b", "c", "d"] {
+        publish(&pool, key, "note", key).await.unwrap();
+    }
+    make_available(&pool).await;
+    let release = Arc::new(Notify::new());
+    let wire = Wire::new("first").held_until(&release);
+    let mut options = sending_at_once(4, Duration::from_secs(30));
+    options.lease = Duration::from_secs(3);
+    options.extend_up_to = Some(Duration::from_secs(60));
+    let running = Running::start(Dispatcher::new(pool.clone(), wire.clone(), options));
+    within("send", wire.entered.notified()).await;
+    let mut tx = pool.begin().await.unwrap();
+    let locked: String =
+        sqlx::query_scalar("SELECT xmin::text FROM outlast_outbox WHERE key = 'a' FOR UPDATE")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    let replaced: String = sqlx::query_scalar(
+        "UPDATE outlast_outbox SET lease_token = $1 WHERE key = 'b' RETURNING xmin::text",
+    )
+    .bind(Uuid::new_v4())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let versions = || {
+        sqlx::query_scalar::<_, String>("SELECT xmin::text FROM outlast_outbox ORDER BY key")
+            .fetch_all(&pool)
+    };
+    let before = versions().await.unwrap();
+    eventually("both free rows extended in one transaction", || async {
+        let rows = versions().await.unwrap();
+        assert_eq!(rows[0], locked);
+        assert_eq!(rows[1], replaced);
+        assert_eq!(rows[2], rows[3]);
+        (rows[2] != before[2]).then_some(())
+    })
+    .await;
+    tx.rollback().await.unwrap();
+    running.stop.send(()).unwrap();
+    release.notify_waiters();
+    within("shutdown", running.ran).await.unwrap();
+    assert_eq!(left_in_outbox(&pool).await, 1);
+}

@@ -9,7 +9,7 @@ A transactional outbox in PostgreSQL. You publish a message in the transaction t
 - Messages of one key are sent in the order of the commits that published them. `publish` takes a transaction-scoped lock on the key, so two transactions that publish for the same key commit one after the other.
 - At most one message per key is in flight. A dispatcher takes only the oldest message of a key, so a message that fails holds back the later messages of its key. Messages of other keys keep going.
 - `run` sends several messages at once, `DispatcherConfig::concurrency` of them, and still one of a key at a time.
-- One dispatcher at a time holds a message. A dispatcher takes it with `FOR UPDATE SKIP LOCKED` and holds it for `DispatcherConfig::lease`.
+- One dispatcher at a time holds a message. A dispatcher takes it with `FOR UPDATE SKIP LOCKED` and holds it for `DispatcherConfig::lease` unless you enable [renewal](#slow-sends).
 - When a dispatcher dies or stalls past its lease, another dispatcher takes the message over. If the first dispatcher finishes later, its delete does not match the new lease token. `run_once` returns `Outcome::Fenced`.
 - A message that fails is retried after a delay that starts at `Backoff::first` and doubles up to `Backoff::max`. It is retried until it is sent.
 - A dispatcher takes only the kinds that its transport names. During a rolling deployment, an old dispatcher leaves a message of a new kind, and the later messages of its key, for a new dispatcher.
@@ -110,6 +110,16 @@ async fn charge(pool: &PgPool, notifier: &Notifier, wallet: &str) -> Result<(), 
 The notify goes out on its own connection after your commit, never in your transaction: a `NOTIFY` in the publishing transaction takes a lock at commit that every notifying transaction of the database waits for, which cost 30% or more of publish throughput in `outlast-bench`. A notifier sends at most one notify every `Notifier::SPACING` (5 ms), and the calls that come within it fold into one at its end: a notify for every publish of a burst cost about 19% of publish throughput there, while dispatchers that are busy need no wake at all. `notify` returns at once and never makes the caller wait.
 
 `run_once` takes and sends at most one message and returns its `Outcome`. Use it in tests to drive a dispatcher one step at a time.
+
+## Slow sends
+
+For a slow upload, you may want a second dispatcher to take over soon after a crash. For example, set `lease` to 30 seconds, `extend_up_to` to `Some(Duration::from_secs(600))` and `send_within` to `Some(Duration::from_secs(540))`. The dispatcher tries to renew every 10 seconds. After a crash the last renewal covers one lease. A hung send reaches its own timeout and frees its slot. Keep the receiver idempotent even then.
+
+Both `run_once` and `run` use the pool you passed. Neither holds a connection during the send. The default `None` adds no statement. A send shorter than a third of the lease needs no renewal. For longer sends, `run` renews eligible messages together in one statement, in the transaction that stores results and claims work when there is one. With every slot busy and no results to store, the statement runs alone. No other task or migration is needed.
+
+A renewal checks each row and its token. A locked row waits for the next attempt. If another dispatcher has already taken the row, the old token can neither renew it nor record a result. A renewal that arrives after expiry can still succeed if the token has not changed. Until the lease expires, `cancel` leaves the message alone.
+
+## Panics
 
 `run` outlives a panic. A transport that panics is retried like one that returned an error, with `panicked: ` and the message of the panic as its error, and the dispatcher goes on with the other keys. `Dispatcher::panics` returns the count of the panics it outlived: take it before the dispatcher moves into its task, and serve it as a metric. `run_once` catches nothing, so a panic there unwinds into the caller and the message waits for its lease.
 

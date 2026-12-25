@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-26
+
+The first release candidate for 1.0. To try it, set `outlast = "1.0.0-rc.1"`. The tables, migrations and defaults are unchanged from 0.7.3. The [roadmap](ROADMAP.md#before-10) lists the remaining checks for the stable release.
+
 ### Added
 
 - `DispatcherConfig::extend_up_to` lets `run` and `run_once` renew a lease during a slow send. The default is `None`. A receiver must still handle repeats.
@@ -224,7 +228,8 @@ This release has the breaks of the API that 1.0 needs, together. The tables, the
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v1.0.0-rc.1...HEAD
+[1.0.0-rc.1]: https://github.com/chrysaor/outlast/compare/v0.7.3...v1.0.0-rc.1
 [0.7.3]: https://github.com/chrysaor/outlast/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/chrysaor/outlast/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/chrysaor/outlast/compare/v0.7.0...v0.7.1

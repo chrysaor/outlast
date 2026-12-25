@@ -166,13 +166,14 @@ Each row is done when its check passes in CI.
 | A service has used it | A service outside this repository has run on 0.7.0 or later in production for a month, and nothing it met needs a break of the API. A break starts the month again | Open |
 | 1.0.0 is a release candidate that nothing was changed in | `cargo semver-checks` and the diff of `outlast/migrations` show no change between the last candidate and 1.0.0 | Open: there is no candidate yet |
 
+The two workers can now extend a lease during a [send](outlast/docs/outbox.md#slow-sends) or a [deadline handler](outlast/docs/deadline.md) (issue 102). Both options default to off. Neither changes the release criteria above.
+
 ## After 1.0
 
 A minor release can add these, so none of them holds 1.0 back. None is promised: each is decided by the three steps of [AGENTS.md](AGENTS.md#direction).
 
 - An append of a batch in one round trip, as a choice. It needs a function in your database, so the default path stays without it (issue 56).
 - A wake for deadline workers, as `wake_on_notify` gives one to dispatchers.
-- A lease that is extended while a send runs, as `WorkerConfig::extend_up_to` does for a handler (issue 102).
 - Snapshots for `events::load`.
 - A test for each line of "What no test covers" in LIMITS.md that a test can reach, such as an older release beside the current one.
 

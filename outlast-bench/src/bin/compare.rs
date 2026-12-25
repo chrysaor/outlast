@@ -32,6 +32,7 @@ impl Transport for Record {
 enum System {
     OutlastPoll,
     OutlastPoll100,
+    OutlastExtend,
     OutlastPoll50,
     OutlastNotify,
     Pgmq,
@@ -42,6 +43,7 @@ impl System {
         match self {
             System::OutlastPoll => "outlast-poll-500",
             System::OutlastPoll100 => "outlast-poll-100",
+            System::OutlastExtend => "outlast-extend",
             System::OutlastPoll50 => "outlast-poll-50",
             System::OutlastNotify => "outlast-notify",
             System::Pgmq => "pgmq",
@@ -50,7 +52,7 @@ impl System {
 
     fn poll_interval(self) -> Duration {
         match self {
-            System::OutlastPoll100 => Duration::from_millis(100),
+            System::OutlastPoll100 | System::OutlastExtend => Duration::from_millis(100),
             System::OutlastPoll50 => Duration::from_millis(50),
             _ => Duration::from_millis(500),
         }
@@ -125,6 +127,9 @@ fn outlast_worker(
         let mut changed = DispatcherConfig::default();
         changed.concurrency = EACH_TAKES;
         changed.poll_interval = system.poll_interval();
+        if system == System::OutlastExtend {
+            changed.extend_up_to = Some(Duration::from_secs(600));
+        }
         changed
     });
     if system == System::OutlastNotify {
@@ -327,6 +332,7 @@ async fn main() {
     let systems: Vec<System> = [
         System::OutlastPoll,
         System::OutlastPoll100,
+        System::OutlastExtend,
         System::OutlastPoll50,
         System::OutlastNotify,
         System::Pgmq,

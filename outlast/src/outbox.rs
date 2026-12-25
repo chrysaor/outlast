@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 
 use crate::Migration;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::pin;
 use std::time::Duration;
@@ -15,6 +16,7 @@ use serde_json::Value;
 use sqlx::postgres::PgListener;
 use sqlx::types::Json;
 use sqlx::{PgExecutor, PgPool};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 /// The SQL that creates the tables of this module, oldest first. Apply each
@@ -278,8 +280,8 @@ pub trait Transport: Send + Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DispatcherConfig {
-    /// How long a dispatcher owns a message it took. After that another
-    /// dispatcher may take it, and the first dispatcher's result is rejected.
+    /// How long a claim or a renewal lasts. Once the lease ends, another
+    /// dispatcher may take the message and fence the first dispatcher.
     pub lease: Duration,
     /// How long [`Dispatcher::run`] waits when nothing can be sent. The
     /// default, 100 ms, bounds the wait of a new message near 100 ms and
@@ -306,6 +308,17 @@ pub struct DispatcherConfig {
     /// retry, for example by recording the message id with [`crate::inbox`]
     /// in the transaction of its effect.
     pub send_within: Option<Duration>,
+    /// How long to keep a message while sending it, including the initial
+    /// lease. The default, `None`, never extends a lease.
+    ///
+    /// Both dispatcher methods try to renew every third of the lease.
+    /// Allow at least one such interval above the lease. This is an
+    /// approximate budget for renewals. Only [`Self::send_within`] drops
+    /// a hung send. Leave time for the result to commit.
+    ///
+    /// A stalled dispatcher or a busy database can miss a renewal. The
+    /// receiver must still handle repeats, even after a successful send.
+    pub extend_up_to: Option<Duration>,
 }
 
 impl Default for DispatcherConfig {
@@ -319,6 +332,7 @@ impl Default for DispatcherConfig {
             },
             concurrency: 1,
             send_within: None,
+            extend_up_to: None,
         }
     }
 }
@@ -485,6 +499,93 @@ async fn by_index(tx: &mut sqlx::PgTransaction<'_>) -> Result<(), sqlx::Error> {
     sqlx::query(BY_INDEX).execute(&mut **tx).await.map(|_| ())
 }
 
+type Held = (i64, Uuid);
+
+struct Renewals {
+    every: Duration,
+    attempts: u128,
+    next: Option<Instant>,
+    sending: HashMap<Held, (Instant, u128)>,
+}
+
+impl Renewals {
+    fn new(config: DispatcherConfig) -> Option<Self> {
+        let every = config.lease / 3;
+        let budget = config.extend_up_to?.checked_sub(config.lease)?;
+        (!every.is_zero() && budget >= every).then(|| Self {
+            every,
+            attempts: budget.as_nanos() / every.as_nanos(),
+            next: None,
+            sending: HashMap::new(),
+        })
+    }
+
+    fn start(&mut self, claims: &[Claim]) {
+        if claims.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        for claim in claims {
+            self.sending
+                .insert((claim.row, claim.lease_token), (now, self.attempts));
+        }
+        if self.next.is_none() {
+            self.next = now.checked_add(self.every);
+        }
+    }
+
+    fn finish(&mut self, held: Held) {
+        self.sending.remove(&held);
+        if self.sending.is_empty() {
+            self.next = None;
+        }
+    }
+
+    async fn wait(renewals: &Option<Self>) {
+        match renewals.as_ref().and_then(|r| r.next) {
+            Some(next) => tokio::time::sleep_until(next).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn due(&mut self) -> Vec<Held> {
+        let Some(next) = self.next else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        if now < next {
+            return Vec::new();
+        }
+        let mut due = Vec::new();
+        self.sending.retain(|held, (start, remaining)| {
+            if now.duration_since(*start) >= self.every {
+                due.push(*held);
+                *remaining -= 1;
+            }
+            *remaining > 0
+        });
+        self.next = now
+            .checked_add(self.every)
+            .filter(|_| !self.sending.is_empty());
+        due
+    }
+}
+
+async fn extend(
+    executor: impl PgExecutor<'_>,
+    held: &[Held],
+    lease: Duration,
+) -> Result<(), sqlx::Error> {
+    let (rows, tokens): (Vec<_>, Vec<_>) = held.iter().copied().unzip();
+    sqlx::query(include_str!("sql/outbox_extend.sql"))
+        .bind(rows)
+        .bind(tokens)
+        .bind(lease.as_secs_f64())
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
 struct Finished {
     row: i64,
     lease_token: Uuid,
@@ -548,7 +649,26 @@ impl<T: Transport> Dispatcher<T> {
         };
         failpoint!(self, BEFORE_SEND);
         let id = claim.message.id;
-        let outcome = match self.send(&claim.message, outliving_panics).await {
+        let mut send = pin!(self.send(&claim.message, outliving_panics));
+        let sent = if let Some(r) = Renewals::new(self.config) {
+            let renew = async {
+                for _ in 0..r.attempts {
+                    tokio::time::sleep(r.every).await;
+                    let held = [(claim.row, claim.lease_token)];
+                    if let Err(error) = extend(&self.pool, &held, self.config.lease).await {
+                        tracing::warn!(%error, "the message lease was not extended");
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                () = renew => send.await,
+                result = &mut send => result,
+            }
+        } else {
+            send.await
+        };
+        let outcome = match sent {
             Ok(()) => {
                 failpoint!(self, AFTER_SEND);
                 let deleted =
@@ -612,6 +732,7 @@ impl<T: Transport> Dispatcher<T> {
         let concurrency = self.config.concurrency.max(1);
         let mut shutdown = pin!(shutdown);
         let mut sending = FuturesUnordered::new();
+        let mut renewals = Renewals::new(self.config);
         let mut finished: Vec<Finished> = Vec::new();
         let mut stopping = false;
         let mut waits = false;
@@ -621,7 +742,11 @@ impl<T: Transport> Dispatcher<T> {
                 tokio::select! {
                     biased;
                     () = &mut shutdown, if !stopping => stopping = true,
-                    Some(done) = sending.next() => finished.extend(done),
+                    Some((held, done)) = sending.next() => {
+                        if let Some(r) = &mut renewals { r.finish(held); }
+                        finished.extend(done);
+                    }
+                    () = Renewals::wait(&renewals), if renewals.is_some() => {}
                     () = self.wake.0.notified(), if !stopping => {}
                     () = tokio::time::sleep(self.config.poll_interval) => polls = true,
                 }
@@ -629,7 +754,10 @@ impl<T: Transport> Dispatcher<T> {
             if !stopping && shutdown.as_mut().now_or_never().is_some() {
                 stopping = true;
             }
-            while let Some(Some(done)) = sending.next().now_or_never() {
+            while let Some(Some((held, done))) = sending.next().now_or_never() {
+                if let Some(r) = &mut renewals {
+                    r.finish(held);
+                }
                 finished.extend(done);
             }
             let free = if stopping {
@@ -639,12 +767,16 @@ impl<T: Transport> Dispatcher<T> {
             };
             let idle = polls && sending.is_empty() && finished.is_empty();
             let mut meanwhile = Vec::new();
+            let due = renewals.as_mut().map(Renewals::due).unwrap_or_default();
             let stored = {
-                let mut storing = pin!(self.panics.caught(self.round(&finished, free, idle)));
+                let mut storing = pin!(self.panics.caught(self.round(&finished, free, idle, &due)));
                 loop {
                     tokio::select! {
                         stored = &mut storing => break stored,
-                        Some(done) = sending.next() => meanwhile.extend(done),
+                        Some((held, done)) = sending.next() => {
+                            if let Some(r) = &mut renewals { r.finish(held); }
+                            meanwhile.extend(done);
+                        }
                     }
                 }
             };
@@ -664,8 +796,14 @@ impl<T: Transport> Dispatcher<T> {
                 return;
             }
             waits = finished.is_empty() || taken.is_none();
+            if let (Some(r), Some(claims)) = (&mut renewals, &taken) {
+                r.start(claims);
+            }
             for claim in taken.into_iter().flatten() {
-                sending.push(self.carry(claim));
+                sending.push(async move {
+                    let held = (claim.row, claim.lease_token);
+                    (held, self.carry(claim).await)
+                });
             }
         }
     }
@@ -705,8 +843,12 @@ impl<T: Transport> Dispatcher<T> {
         finished: &[Finished],
         free: usize,
         idle: bool,
+        due: &[Held],
     ) -> Result<Vec<Claim>, sqlx::Error> {
         if finished.is_empty() && free == 0 {
+            if !due.is_empty() {
+                extend(&self.pool, due, self.config.lease).await?;
+            }
             return Ok(Vec::new());
         }
         failpoint!(self, BEFORE_CLAIM);
@@ -756,6 +898,9 @@ impl<T: Transport> Dispatcher<T> {
             .execute(&mut *tx)
             .await?
             .rows_affected();
+        }
+        if !due.is_empty() {
+            extend(&mut *tx, due, self.config.lease).await?;
         }
         let claims = if free == 0 {
             Vec::new()
@@ -832,5 +977,49 @@ impl<T: Transport> Dispatcher<T> {
                 lease_token,
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn each_send_gets_its_own_budget_even_when_the_same_row_is_taken_again() {
+        let mut config = DispatcherConfig::default();
+        assert!(Renewals::new(config).is_none());
+        config.lease = Duration::from_secs(30);
+        config.extend_up_to = Some(Duration::from_secs(39));
+        assert!(Renewals::new(config).is_none());
+        config.extend_up_to = Some(Duration::from_secs(50));
+        let mut renewals = Renewals::new(config).unwrap();
+        let claim = || Claim {
+            row: 1,
+            lease_token: Uuid::new_v4(),
+            message: Message {
+                id: Uuid::nil(),
+                key: String::new(),
+                kind: String::new(),
+                payload: Value::Null,
+                attempt: 1,
+            },
+        };
+        let first = claim();
+        let second = claim();
+        let old = (first.row, first.lease_token);
+        let new = (second.row, second.lease_token);
+        renewals.start(&[first]);
+        tokio::time::advance(Duration::from_secs(9)).await;
+        renewals.start(&[second]);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(renewals.due(), [old]);
+        renewals.finish(old);
+        for _ in 0..2 {
+            tokio::time::advance(Duration::from_secs(10)).await;
+            assert_eq!(renewals.due(), [new]);
+        }
+        assert!(renewals.next.is_none());
+        config.lease = Duration::ZERO;
+        assert!(Renewals::new(config).is_none());
     }
 }

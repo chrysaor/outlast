@@ -30,6 +30,7 @@ Benchmarks of outlast against the measures in the Direction section of [AGENTS.m
 | --- | --- |
 | outlast-poll-500 | Two dispatchers with the default `DispatcherConfig` but polling every 500 ms, the old default |
 | outlast-poll-100, outlast-poll-50 | The same, polling every 100 ms (the default) or 50 ms |
+| outlast-extend | The same as outlast-poll-100 with `extend_up_to` set to 600 s. Short sends measure the cost of tracking them before any renewal is due |
 | outlast-notify | Polling every 500 ms, with `outbox::wake_on_notify` and `outbox::Notifier::notify` after each commit |
 | pgmq | [pgmq](https://github.com/pgmq/pgmq) 1.13.2 installed from its SQL file in `competitors/pgmq`: `pgmq.send` in the transaction, two consumers that call `pgmq.read_with_poll` for 16 messages with its default 100 ms poll, then one `pgmq.delete` for what they read |
 

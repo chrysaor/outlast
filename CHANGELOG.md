@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `DispatcherConfig::extend_up_to` lets `run` and `run_once` renew a lease during a slow send. The default is `None`. A receiver must still handle repeats.
 - `WorkerConfig::extend_up_to` lets a deadline worker extend the lease of the deadlines it is still working on, up to a time you set. A handler can then run longer than the lease, and a deadline whose worker died waits one lease and not the time of the slowest handler. It is `None` by default, and then nothing changes.
 - LIMITS.md says that two runners of one projection whose work takes longer than the lease can stop each other, and that a projection taken over at `REPEATABLE READ` or `SERIALIZABLE` answers `Outcome::Stopped` in place of `Outcome::Fenced`. Tests now show these limits, what a clock that is set forward or back does, and what is left after a panic in a build with `panic = "abort"`.
 - LIMITS.md has a section on failover and replicas, with a test for each line. A `Position` that you keep outside the database can pass new events after a failover that lost commits: keep it in the database of the events, or read again from an older one.

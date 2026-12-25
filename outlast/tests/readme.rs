@@ -33,10 +33,15 @@ fn the_readme_installs_the_release_that_its_example_is_written_for() {
                 .unwrap()
         })
         .collect();
-    let release = concat!(
+    let stable = concat!(
         env!("CARGO_PKG_VERSION_MAJOR"),
         ".",
         env!("CARGO_PKG_VERSION_MINOR")
     );
+    let release = if env!("CARGO_PKG_VERSION_PRE").is_empty() {
+        stable
+    } else {
+        env!("CARGO_PKG_VERSION")
+    };
     assert_eq!(asked, [release, release]);
 }

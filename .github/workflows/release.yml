@@ -25,7 +25,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "the tag $TAG is not vX.Y.Z"; exit 1; }
+          echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$' || { echo "the tag $TAG must be vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' outlast/Cargo.toml | head -n 1)
           [ "v$version" = "$TAG" ] || { echo "the tag $TAG does not match version $version of outlast/Cargo.toml"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"

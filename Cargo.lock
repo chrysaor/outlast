@@ -1686,7 +1686,7 @@ dependencies = [
 
 [[package]]
 name = "outlast"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "fail-parallel",
  "futures-util",
@@ -1704,7 +1704,7 @@ dependencies = [
 name = "outlast-abort"
 version = "0.0.0"
 dependencies = [
- "outlast 1.0.0-rc.1",
+ "outlast 1.0.0-rc.2",
  "sqlx",
  "tokio",
 ]
@@ -1713,7 +1713,7 @@ dependencies = [
 name = "outlast-bench"
 version = "0.0.0"
 dependencies = [
- "outlast 1.0.0-rc.1",
+ "outlast 1.0.0-rc.2",
  "outlast-testkit",
  "serde_json",
  "sqlx",
@@ -1723,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "outlast-testkit"
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 dependencies = [
  "sqlx",
  "testcontainers",

@@ -1671,9 +1671,9 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "outlast"
-version = "0.7.3"
+version = "1.0.0-rc.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a204bf1f1b90f9772b310587c9f8cce22661a2304ccbb5ec6ba4eeb1667264a"
+checksum = "b48aad2f1b047b86076f1b1e5ec7d246ee806f0a358256574000ead6aca9d629"
 dependencies = [
  "futures-util",
  "serde",
@@ -1690,7 +1690,7 @@ version = "1.0.0-rc.2"
 dependencies = [
  "fail-parallel",
  "futures-util",
- "outlast 0.7.3",
+ "outlast 1.0.0-rc.1",
  "outlast-testkit",
  "serde",
  "serde_json",

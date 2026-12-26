@@ -1,4 +1,7 @@
-<h1 align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/logo.svg" alt="outlast" width="260"></h1>
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/sprout.png" alt="A green frog with a sprout" width="120"><br>
+  <img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/logo.svg" alt="outlast" width="220">
+</h1>
 
 <p align="center">
 <a href="https://crates.io/crates/outlast"><img src="https://img.shields.io/crates/v/outlast?color=087f5b" alt="crates.io"></a>

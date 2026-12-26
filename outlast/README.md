@@ -193,6 +193,7 @@ Each part has a quickstart that runs as it is: it creates the tables, writes in 
 | Projections | `cargo run --example quickstart_projection` | A projection keeps the balance of each wallet from its events. |
 | Relay | `cargo run --example quickstart_relay` | Committed events are delivered to a broker in order. |
 | Sagas | `cargo run --example trip` | A saga with two steps and a compensation. |
+| Human approval | `cargo run --example refund` | [Wait for approval, expire or recover a lost reply](https://github.com/chrysaor/outlast/blob/main/outlast/examples/refund/README.md). |
 
 CI makes a new project from the Install section and the Example above and runs it. On 2026-12-23 its first message came 17.3 seconds after the start of the first build, every dependency included, on a runner of GitHub with the crates already downloaded.
 

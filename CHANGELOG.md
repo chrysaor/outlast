@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- The `refund` example shows how a saga waits for human approval, expires and recovers a lost reply without applying a second refund.
+
 ## [1.0.0-rc.1] - 2026-12-26
 
 The first release candidate for 1.0. To try it, set `outlast = "1.0.0-rc.1"`. The tables, migrations and defaults are unchanged from 0.7.3. The [roadmap](ROADMAP.md#before-10) lists the remaining checks for the stable release.

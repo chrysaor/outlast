@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-26
+
+The second release candidate for 1.0. To try it, set `outlast = "1.0.0-rc.2"`. The library code and migrations are unchanged from rc.1.
+
 ### Added
 
 - The `refund` example shows how a saga waits for human approval, expires and recovers a lost reply without applying a second refund.
@@ -232,7 +236,8 @@ This release has the breaks of the API that 1.0 needs, together. The tables, the
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v1.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v1.0.0-rc.2...HEAD
+[1.0.0-rc.2]: https://github.com/chrysaor/outlast/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/chrysaor/outlast/compare/v0.7.3...v1.0.0-rc.1
 [0.7.3]: https://github.com/chrysaor/outlast/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/chrysaor/outlast/compare/v0.7.1...v0.7.2

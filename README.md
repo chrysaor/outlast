@@ -1,4 +1,7 @@
-<p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/logo.svg" alt="outlast" width="300"></p>
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/sprout.png" alt="A green frog with a sprout" width="120"><br>
+  <img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/logo.svg" alt="outlast" width="220">
+</h1>
 
 <p align="center">
 <a href="https://crates.io/crates/outlast"><img src="https://img.shields.io/crates/v/outlast?color=087f5b" alt="crates.io"></a>
@@ -7,15 +10,38 @@
 <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-868e96" alt="MIT OR Apache-2.0">
 </p>
 
-# outlast
+<p align="center">
+  <strong>Durable work for Rust services on PostgreSQL</strong><br>
+  <a href="#install">Install</a> &middot;
+  <a href="#example">First message</a> &middot;
+  <a href="#run-the-examples">Examples</a> &middot;
+  <a href="#what-it-guarantees-and-what-it-does-not">Guarantees</a> &middot;
+  <a href="https://github.com/chrysaor/outlast/blob/main/ROADMAP.md">Roadmap</a>
+</p>
 
-outlast is a Rust library for the transactional outbox, the inbox, deadlines, sagas and an event store, on PostgreSQL. It is for services that run as several processes that can stop at any time. Every write that you start runs in your own transaction, so it commits or rolls back with your data. Workers in any number of processes take rows with `FOR UPDATE SKIP LOCKED` and a lease, and the database clock decides every time. It runs on `sqlx` and `tokio`, with no server of its own and no message broker.
+## What happens if your service stops after a commit?
 
-outlast began with one rule: a process that dies in the middle of work must never leave you guessing. Every piece of work is a row you can see, and a crash only delays it: another worker takes it again after its lease, until it is done or you decide how it ends.
+With outlast, you can save an order and queue its confirmation in the same `sqlx` transaction.
+Roll back and neither write remains. Commit and another worker can send the confirmation,
+even if the first process stops. If the first worker sent it before stopping, the receiver
+can see it twice.
 
 <p align="center"><img src="https://raw.githubusercontent.com/chrysaor/outlast/main/assets/how-it-works.svg" alt="Your service commits its data and a message in one transaction in PostgreSQL. Worker A takes the message under a lease and stops. The row is still there, so when the lease ends worker B takes it and sends it to your broker." width="860"></p>
 
-outlast stands on the transactional outbox pattern and on Pat Helland's *Life beyond Distributed Transactions*. It brings to Rust what NServiceBus and MassTransit give .NET, and what Oban and River showed about PostgreSQL as a queue: in your own transaction, with no broker.
+Choose the transactional outbox, inbox, deadlines, sagas, event store or projections.
+Workers run inside your Tokio service. They claim rows with `FOR UPDATE SKIP LOCKED`
+and a lease measured by the database clock. You can start with a single feature and
+use the PostgreSQL database you already run. No separate server or broker is required.
+
+### Try a failure case
+
+With Docker running, run one command from a checkout. Each example starts a temporary PostgreSQL database.
+
+| What can go wrong? | Run it | Read the code |
+| --- | --- | --- |
+| A message arrives twice | `cargo run --example quickstart_inbox` | [Apply a balance change once](https://github.com/chrysaor/outlast/blob/main/outlast/examples/quickstart_inbox.rs) |
+| A card charge fails after a seat is reserved | `cargo run --example trip` | [Release the seat](https://github.com/chrysaor/outlast/blob/main/outlast/examples/trip.rs) |
+| A refund succeeds but the reply is lost | `cargo run --example refund` | [Recover the original result](https://github.com/chrysaor/outlast/blob/main/outlast/examples/refund.rs) |
 
 ## What it guarantees and what it does not
 
@@ -209,6 +235,17 @@ It prints the states each trip went through:
 lisbon for 300: reserving-seat, charging-card, booked
 tokyo for 2000: reserving-seat, charging-card, releasing-seat, cancelled
 ```
+
+## Acknowledgments
+
+The design draws on the transactional outbox pattern, Pat Helland's *Life beyond Distributed Transactions*,
+NServiceBus, MassTransit and the PostgreSQL queues in Oban and River.
+
+## Contributing
+
+See [the contributor guide](https://github.com/chrysaor/outlast/blob/main/CONTRIBUTING.md) to run the checks locally.
+[Report a bug](https://github.com/chrysaor/outlast/issues/new/choose) with a reproducible case.
+For a vulnerability, follow the [private reporting instructions](https://github.com/chrysaor/outlast/blob/main/SECURITY.md).
 
 ## License
 

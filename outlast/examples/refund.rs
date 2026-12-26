@@ -235,15 +235,11 @@ fn dispatcher(pool: &PgPool, lose_reply: bool) -> Dispatcher<Receiver> {
     Dispatcher::new(pool.clone(), receiver, config)
 }
 
+const REFUNDS: &str = "CREATE TABLE refunds (operation uuid PRIMARY KEY, result jsonb NOT NULL)";
+
 async fn database() -> Postgres {
     let migrations = outlast::migrations();
-    Postgres::start(
-        migrations
-            .iter()
-            .map(|m| m.sql)
-            .chain(["CREATE TABLE refunds (operation uuid PRIMARY KEY, result jsonb NOT NULL)"]),
-    )
-    .await
+    Postgres::start(migrations.iter().map(|m| m.sql).chain([REFUNDS])).await
 }
 
 async fn recover(db: &Postgres) -> Result<Command, BoxError> {

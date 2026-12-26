@@ -1,6 +1,21 @@
 use super::*;
 use outlast::deadline;
 
+async fn fixed_clock_database() -> Postgres {
+    const CLOCK: &str = "CREATE SCHEMA clock;
+        CREATE FUNCTION clock.now() RETURNS timestamptz LANGUAGE sql STABLE
+        AS $$SELECT TIMESTAMPTZ '2026-01-01 00:00:00+00'$$";
+    let migrations = outlast::migrations();
+    Postgres::start_with(
+        [CLOCK]
+            .into_iter()
+            .chain(migrations.iter().map(|m| m.sql))
+            .chain([REFUNDS]),
+        &[("search_path", "public,clock,pg_catalog")],
+    )
+    .await
+}
+
 async fn counts(pool: &PgPool) -> (i64, i64, i64) {
     sqlx::query_as(
         "SELECT (SELECT count(*) FROM outlast_outbox),
@@ -14,7 +29,7 @@ async fn counts(pool: &PgPool) -> (i64, i64, i64) {
 
 #[tokio::test]
 async fn only_a_human_can_approve_the_current_revision() -> Result<(), BoxError> {
-    let db = database().await;
+    let db = fixed_clock_database().await;
     let pool = db.pool().await;
     prepare(&pool, "a", 100, 3600).await?;
     let edit = Uuid::new_v4();
@@ -50,7 +65,7 @@ async fn only_a_human_can_approve_the_current_revision() -> Result<(), BoxError>
 
 #[tokio::test]
 async fn restart_and_lost_reply_leave_one_refund() -> Result<(), BoxError> {
-    let db = database().await;
+    let db = fixed_clock_database().await;
     let command = recover(&db).await?;
     let pool = db.pool().await;
     assert_eq!(counts(&pool).await, (0, 1, 0));
@@ -65,7 +80,7 @@ async fn restart_and_lost_reply_leave_one_refund() -> Result<(), BoxError> {
 
 #[tokio::test]
 async fn a_late_worker_cannot_let_approval_through() -> Result<(), BoxError> {
-    let db = database().await;
+    let db = fixed_clock_database().await;
     let pool = db.pool().await;
     prepare(&pool, "r", 100, 0).await?;
     let mut tx = pool.begin().await?;
@@ -102,7 +117,7 @@ async fn a_late_worker_cannot_let_approval_through() -> Result<(), BoxError> {
 
 #[tokio::test]
 async fn an_operator_retries_the_failed_deadline() -> Result<(), BoxError> {
-    let db = database().await;
+    let db = fixed_clock_database().await;
     let pool = db.pool().await;
     prepare(&pool, "r", 100, 0).await?;
     sqlx::query(
@@ -138,7 +153,7 @@ async fn an_operator_retries_the_failed_deadline() -> Result<(), BoxError> {
 
 #[tokio::test]
 async fn rollback_keeps_the_wait_and_a_wrong_reply_cannot_end_it() -> Result<(), BoxError> {
-    let db = database().await;
+    let db = fixed_clock_database().await;
     let pool = db.pool().await;
     prepare(&pool, "r", 100, 3600).await?;
     let approval = Uuid::new_v4();

@@ -66,7 +66,7 @@ You will read the tables of outlast: for a dashboard, for an alert, for a questi
 | The columns that the page of a part lists under "The table" | Their names and types do not change, not with a new major. Their meanings stay within a major. Columns are added and never dropped. Name the columns you select: `SELECT *` sees the new ones |
 | The rows | You read them. Only the API writes them. A row that you insert, update or delete yourself is outside every guarantee, unless a document gives the statement |
 | The indexes, the names of the constraints, the plan of a query | Private. They change in any release |
-| The names that outlast stores or sends | A new major keeps them: the consumer and the kind `durably-saga:<kind>` of a saga, the advisory lock on `outlast_outbox:` and the key, the channel `outlast_outbox`, the name and the hash of a `Part`, the two numbers of a `Position`. [GUARANTEES.md](outlast/GUARANTEES.md#the-names-outlast-stores-and-sends) lists them with their tests |
+| The names that outlast stores or sends | A new major keeps them: the consumer and the kind `durably-saga:<kind>` of a saga, the advisory lock on `outlast_outbox:` and the key, the channels `outlast_outbox` and `outlast_deadline`, the name and the hash of a `Part`, the two numbers of a `Position`. [GUARANTEES.md](outlast/GUARANTEES.md#the-names-outlast-stores-and-sends) lists them with their tests |
 
 ### Migrations
 
@@ -173,7 +173,6 @@ The two workers can now extend a lease during a [send](outlast/docs/outbox.md#sl
 A minor release can add these, so none of them holds 1.0 back. None is promised: each is decided by the three steps of [AGENTS.md](AGENTS.md#direction).
 
 - An append of a batch in one round trip, as a choice. It needs a function in your database, so the default path stays without it (issue 56).
-- A wake for deadline workers, as `wake_on_notify` gives one to dispatchers.
 - Snapshots for `events::load`.
 - A test for each line of "What no test covers" in LIMITS.md that a test can reach, such as an older release beside the current one.
 

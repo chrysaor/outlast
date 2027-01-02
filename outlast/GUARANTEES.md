@@ -206,7 +206,7 @@ A new release keeps these names, because rows, open transactions and the workers
 | --- | --- | --- |
 | `durably-saga:<kind>` | The consumer in `outlast_inbox` and the kind in `outlast_deadline` of a saga, with its `KIND`. It is the name that 0.1.0 gave them. Give no consumer and no kind of deadline of yours a name that begins with `durably-saga:` | `tests/saga.rs`: `a_message_that_starts_a_saga_stores_its_state_effect_command_and_deadline_together`, `a_message_that_durably_0_1_0_recorded_for_a_saga_is_a_duplicate_and_a_deadline_it_stored_runs` |
 | `outlast_outbox:<key>` | The text whose `hashtextextended`, with the seed 0, is the advisory lock that `publish` holds for a key until its transaction ends | `tests/documents.rs`: `an_open_publish_holds_the_documented_lock_of_its_key` |
-| `outlast_deadline` | The channel of `deadline::Notifier` and `deadline::wake_on_notify`, named by `deadline::CHANNEL` | `tests/deadline.rs`: `a_deadline_notify_wakes_a_sleeping_worker_after_reconnect` |
+| `outlast_deadline` | The channel of `deadline::Notifier` and `deadline::wake_on_notify`, named by `deadline::CHANNEL`, with an empty payload | `tests/documents.rs`: `a_deadline_notifier_sends_an_empty_payload_on_the_documented_channel`. `tests/deadline.rs`: `a_deadline_notify_wakes_a_sleeping_worker_after_reconnect` |
 | `outlast_outbox` | The channel that `Notifier` notifies, with an empty payload, and `wake_on_notify` listens on. It is `outbox::CHANNEL` | `tests/documents.rs`: `a_notifier_notifies_the_documented_channel_and_wake_on_notify_listens_there` |
 | `<name>/<index>-of-<parts>` | The name in `outlast_projection` of a part of a projection or of a relay, with an index from 0 | `tests/documents.rs`: `the_parts_of_a_projection_keep_their_documented_names` |
 

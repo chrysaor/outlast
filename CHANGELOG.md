@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0-rc.3] - 2027-01-03
+
+The third release candidate for 1.0. To try it, set `outlast = "1.0.0-rc.3"`. The migrations and defaults are unchanged from rc.2.
+
 ### Added
 
 - The `snapshot` example restores an application snapshot with `events::read_stream` and falls back to full replay when the saved event does not match.
@@ -246,7 +250,8 @@ This release has the breaks of the API that 1.0 needs, together. The tables, the
 - The example `trip`, a saga with two steps and a compensation.
 - `GUARANTEES.md` and `LIMITS.md`, which say what durably guarantees, with the test for each guarantee, and where it stops.
 
-[Unreleased]: https://github.com/chrysaor/outlast/compare/v1.0.0-rc.2...HEAD
+[Unreleased]: https://github.com/chrysaor/outlast/compare/v1.0.0-rc.3...HEAD
+[1.0.0-rc.3]: https://github.com/chrysaor/outlast/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/chrysaor/outlast/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/chrysaor/outlast/compare/v0.7.3...v1.0.0-rc.1
 [0.7.3]: https://github.com/chrysaor/outlast/compare/v0.7.2...v0.7.3

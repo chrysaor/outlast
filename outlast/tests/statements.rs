@@ -324,7 +324,7 @@ async fn enabling_extensions_adds_no_statement_to_a_short_send() {
 }
 
 #[tokio::test]
-async fn a_dispatcher_skips_the_tail_of_a_single_blocked_key() {
+async fn a_dispatcher_skips_the_tail_of_a_blocked_key_with_or_without_a_second_key() {
     let (_db, pool) = counting().await;
     let dispatcher = Dispatcher::new(pool.clone(), Nothing, DispatcherConfig::default());
     outbox::publish(&pool, "busy", "unknown", &0).await.unwrap();
@@ -342,14 +342,7 @@ async fn a_dispatcher_skips_the_tail_of_a_single_blocked_key() {
         .unwrap();
     forget_sent(&pool).await;
     assert_eq!(dispatcher.run_once().await.unwrap(), None);
-    let blocks: i64 = sqlx::query_scalar(
-        "SELECT shared_blks_hit + shared_blks_read FROM pg_stat_statements \
-         WHERE query LIKE 'UPDATE outlast_outbox%lease_token%'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(blocks < 1000, "the claim accessed {blocks} blocks");
+    check_claim_cost(&pool).await;
 
     let other = outbox::publish(&pool, "other", "charged", &1)
         .await
@@ -361,8 +354,21 @@ async fn a_dispatcher_skips_the_tail_of_a_single_blocked_key() {
     .execute(&pool)
     .await
     .unwrap();
+    forget_sent(&pool).await;
     assert_eq!(
         dispatcher.run_once().await.unwrap(),
         Some(outbox::Outcome::Delivered(other))
     );
+    check_claim_cost(&pool).await;
+}
+
+async fn check_claim_cost(pool: &PgPool) {
+    let blocks: i64 = sqlx::query_scalar(
+        "SELECT shared_blks_hit + shared_blks_read FROM pg_stat_statements \
+         WHERE query LIKE 'UPDATE outlast_outbox%lease_token%'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(blocks < 1000, "the claim accessed {blocks} blocks");
 }

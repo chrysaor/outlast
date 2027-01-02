@@ -40,13 +40,29 @@ The load idle publishes nothing for 10 s and reports the commits, WAL and flushe
 
 ## Repeated keys
 
-Run `LOAD=hot SYSTEMS=outlast-poll-100,pgmq-fifo ROUNDS=5 make bench BENCH=compare` and repeat with `LOAD=uniform`. Eight producers publish 400 messages each without pauses. Each producer visits all 64 keys in the uniform load. Each key gets 50 messages. In the hot load one key gets 80% of the messages and the rest rotate across 63 keys.
+Run `LOAD=hot SYSTEMS=outlast-poll-100,pgmq-fifo ROUNDS=5 make bench BENCH=compare` and repeat with `LOAD=uniform` and `LOAD=pair`. Eight producers publish 400 messages each without pauses. Each producer visits all 64 keys in the uniform load. Each key gets 50 messages. In the pair load each producer alternates between two keys, for 1,600 messages per key. In the hot load one key gets 80% of the messages and the rest rotate across 63 keys.
 
 Both systems update the same wallet row for a key before publishing. The balance returned by that update numbers the messages of the key in commit order. The pair of key and balance identifies a message. The run fails if the receiver sees a gap, repeat or inversion, or if the total differs. The shared row serializes publishers of a key. This run cannot tell how they order commits without that lock.
 
 Only these loads use `pgmq-fifo`. It sends the key in the `x-pgmq-group` header and reads at most one message per group with `read_grouped_head_with_poll`. The other loads still use `pgmq`. Both readers poll every 100 ms and delete each batch after receipt.
 
 Each ordered run prints the number checked, receipts per second from producer startup through the last receipt, and p95 alongside the usual p50 and p99. The hot load also prints p99 for the hot key and the remaining keys separately. Latency starts after the wallet update, before enqueue, and ends at receipt. It includes the publishing commit but excludes waiting for the wallet lock and acknowledging delivery.
+
+With `LOAD=pair` on arm64 and PostgreSQL 18.7, three rounds in rotating
+order gave these medians and ranges. The baseline is 0436b08 running the
+same load. The two-key claim looks up the oldest ID for each key before
+checking eligibility. All nine runs checked 3,200 receipts in key order.
+
+| Claim | Receipts/s | p50 ms | p95 ms | p99 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 361 (357-362) | 4514.9 | 7121.9 | 7201.5 (7190.2-7212.6) |
+| Two-key claim | 891 (885-928) | 1251.9 | 1812.0 | 1872.8 (1778.0-1892.3) |
+| pgmq FIFO | 278 (266-408) | 2823.8 | 9521.5 | 9555.3 (5131.4-10156.5) |
+
+The gain was in draining the queue. Median publishes/s went from 1,923
+to 1,894. With three or more keys the claim still checks for earlier
+messages as it scans. The uniform load went from 3,007 to 3,023 receipts/s.
+In the hot load, p99 for the other keys went from 65.5 to 69.7 ms.
 
 ## Deadline comparison
 

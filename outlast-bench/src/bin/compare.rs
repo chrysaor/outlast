@@ -22,6 +22,7 @@ const EACH_TAKES: usize = 16;
 fn key(load: &str, producer: usize, n: usize) -> String {
     let index = n * 8 + producer;
     match load {
+        "pair" => format!("k{}", (n + producer) % 2),
         "uniform" => format!("k{}", (n + producer * 8) % 64),
         "hot" if !index.is_multiple_of(5) => "hot".to_owned(),
         "hot" => format!("k{}", index / 5 % 63),
@@ -266,7 +267,7 @@ async fn run(system: System, load: &Load) -> Outcome {
     }
     let expected = load.producers * load.each;
     let record = Record::new(expected);
-    let ordered = matches!(load.name, "uniform" | "hot");
+    let ordered = matches!(load.name, "uniform" | "hot" | "pair");
     let receiver = Receiver {
         record: record.clone(),
         deliveries: ordered.then(Default::default),
@@ -486,6 +487,12 @@ async fn main() {
             pause: Duration::ZERO,
         },
         Load {
+            name: "pair",
+            producers: 8,
+            each: 400,
+            pause: Duration::ZERO,
+        },
+        Load {
             name: "uniform",
             producers: 8,
             each: 400,
@@ -508,7 +515,7 @@ async fn main() {
         .iter()
         .filter(|l| only.as_deref().is_none_or(|o| o == l.name))
     {
-        let ordered = matches!(load.name, "uniform" | "hot");
+        let ordered = matches!(load.name, "uniform" | "hot" | "pair");
         let systems: Vec<_> = systems
             .iter()
             .copied()
@@ -561,6 +568,18 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_producer_publishes_to_both_keys() {
+        for producer in 0..8 {
+            let mut counts = HashMap::new();
+            for n in 0..400 {
+                *counts.entry(key("pair", producer, n)).or_insert(0) += 1;
+            }
+            assert_eq!(counts.len(), 2);
+            assert!(counts.values().all(|&count| count == 200));
+        }
+    }
 
     #[test]
     fn repeated_keys_are_shared_across_producers() {

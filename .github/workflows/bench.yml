@@ -6,7 +6,7 @@ on:
       job:
         description: One job to run, or all
         type: choice
-        options: [all, outbox, compare, deadline-wake, parts, kurrent]
+        options: [all, outbox, compare, deadline-wake, parts, kurrent, append-delay]
         default: all
       rounds:
         description: Rounds of each mode, the median is reported
@@ -116,6 +116,27 @@ jobs:
           {
             echo '```'
             cat parts.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  append-delay:
+    if: inputs.job == 'all' || inputs.job == 'append-delay'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Check batch rollback and compare append paths
+        run: |
+          set -o pipefail
+          manifest=outlast-bench/kurrent/Cargo.toml
+          cargo test --release --locked --manifest-path "$manifest"
+          cargo run --release --locked --manifest-path "$manifest" -- delay | tee delay.txt
+          {
+            echo '```'
+            cat delay.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

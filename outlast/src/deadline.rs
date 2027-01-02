@@ -472,6 +472,65 @@ impl std::fmt::Display for Leave {
 
 impl std::error::Error for Leave {}
 
+/// A handle to one local [`DeadlineWorker`]. Clones wake the same worker.
+#[derive(Clone, Debug)]
+pub struct Wake(std::sync::Arc<tokio::sync::Notify>);
+
+impl Wake {
+    /// After commit, interrupt the wait for the next poll or known deadline.
+    /// Repeated signals can coalesce. A running handler finishes normally.
+    pub fn wake(&self) {
+        self.0.notify_one();
+    }
+}
+
+/// The PostgreSQL channel used by [`Notifier`] and [`wake_on_notify`].
+pub const CHANNEL: &str = "outlast_deadline";
+
+/// Wake a worker on each notification until `shutdown` completes.
+/// Holds one connection from `pool` for LISTEN. A disconnect wakes the
+/// worker and the listener reconnects. Polling covers missed notifications.
+///
+/// # Errors
+///
+/// Returns a connection or LISTEN error at startup. Later errors are retried.
+pub async fn wake_on_notify(
+    pool: &PgPool,
+    wake: Wake,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), sqlx::Error> {
+    crate::worker::notify::listen(pool, CHANNEL, &wake.0, shutdown).await
+}
+
+/// Asks workers running [`wake_on_notify`] to check for earlier deadlines.
+/// Clones share a background task that ends when the last sender is dropped.
+#[derive(Clone, Debug)]
+pub struct Notifier {
+    asked: tokio::sync::mpsc::Sender<()>,
+}
+
+impl Notifier {
+    /// Minimum pause between notification attempts by this notifier.
+    pub const SPACING: Duration = crate::worker::notify::SPACING;
+
+    /// Send notifications on a connection from `pool`.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a Tokio runtime.
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            asked: crate::worker::notify::sender(pool, CHANNEL),
+        }
+    }
+
+    /// Call after commit. Returns immediately. Pending requests coalesce.
+    /// A failed attempt is logged and polling continues.
+    pub fn notify(&self) {
+        let _ = self.asked.try_send(());
+    }
+}
+
 /// Takes due deadlines and runs them through a handler.
 ///
 /// Any number of workers, in any number of processes, can share one table.
@@ -481,6 +540,7 @@ pub struct DeadlineWorker<H> {
     kinds: Vec<String>,
     config: WorkerConfig,
     panics: Panics,
+    wake: Wake,
 }
 
 const BATCH_DELETE_PAUSES: [Duration; 6] = [
@@ -539,7 +599,13 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
             kinds,
             config,
             panics: Panics::default(),
+            wake: Wake(Default::default()),
         }
+    }
+
+    /// A handle that wakes [`Self::run`] after an earlier deadline commits.
+    pub fn wake(&self) -> Wake {
+        self.wake.clone()
     }
 
     /// The panics that [`DeadlineWorker::run`] outlived. Take it before the
@@ -830,9 +896,13 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     /// counted too, and the deadlines it had taken and not finished wait for
     /// their lease to end. Either way the worker goes on.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
-        crate::worker::run_paced(self.config.poll_interval, shutdown, &self.panics, || {
-            self.steps()
-        })
+        crate::worker::run_paced(
+            self.config.poll_interval,
+            shutdown,
+            &self.panics,
+            Some(&self.wake.0),
+            || self.steps(),
+        )
         .await;
     }
 

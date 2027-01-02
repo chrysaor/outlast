@@ -49,7 +49,7 @@ No module moves work it gave up on to another table.
 ## No upper bound on a delay
 
 - At least once means that a message is tried until it is sent, not that it is sent soon. A retry waits `Backoff::first`, doubled after each failed attempt, up to `Backoff::max`.
-- A worker with nothing to do asks the database again after its poll interval, 100 milliseconds for a dispatcher and for a deadline worker when you change nothing. Nothing wakes a deadline worker when a row is written. A dispatcher is woken by its `Wake`, which the code that published calls after its commit, and only in the process that holds that dispatcher: a dispatcher of another process finds the message at its next poll.
+- A worker with nothing to do asks the database again after its poll interval, 100 milliseconds for a dispatcher and for a deadline worker when you change nothing. After commit, the caller can use a local `Wake` or notify workers listening in other processes. A write alone sends no notification.
 - A deadline runs at its due time or later, never before. How much later depends on the poll interval, on the number of workers and on the deadlines before it.
 - A row whose worker died waits until its lease ends, 60 seconds when you change nothing.
 - A step of a worker that fails, such as a query against a database that is down, is tried again after the poll interval, without a growing delay.
@@ -79,12 +79,13 @@ No module moves work it gave up on to another table.
 
 ## Waking on notify
 
-- `outbox::wake_on_notify` needs `LISTEN`. PgBouncer in transaction mode and RDS Proxy do not support it: there `wake_on_notify` returns an error, and dispatchers keep polling.
-- It holds one connection of its pool for as long as it runs.
+- `outbox::wake_on_notify` and `deadline::wake_on_notify` need `LISTEN`. PgBouncer in transaction mode and RDS Proxy do not support it: there `wake_on_notify` returns an error, and workers keep polling.
+- Each listener holds one pool connection while it runs. A deadline notification wakes all workers listening on `outlast_deadline`, even for other kinds. A worker may find nothing due.
+- A process can stop after commit and before notifying. A missed wake can cost a deadline the full poll interval. `tests/deadline.rs`: `a_missed_wake_leaves_the_deadline_for_the_next_poll`.
 - Woken dispatchers poll more often during a burst. On the Bench runner, eight producers published about 8% fewer messages a second with `Notifier` and `wake_on_notify` than with polling alone.
 - A notify is lost when it is sent while no listener is connected, such as during a cut of the connection, and when the notify of a `Notifier` fails, which it logs. The message waits for the next poll. `tests/outbox.rs`: `a_dispatcher_whose_listening_connection_was_cut_hears_notifies_again`.
-- `Notifier` sends at most one notify every `Notifier::SPACING` (5 ms), so a wake can come up to that much later than the commit. `Notifier::new` spawns a task and needs a Tokio runtime.
-- `Notifier` folds calls only within one process. Each process that publishes sends its own notifies, and each notify wakes every listening dispatcher, which then all poll.
+- `Notifier` sends at most one notify every `Notifier::SPACING` (5 ms), and a busy pool can delay it further. `Notifier::new` spawns a task and needs a Tokio runtime.
+- `Notifier` folds calls only among clones of one notifier. Each notification wakes every listener on its channel.
 
 ## One database
 

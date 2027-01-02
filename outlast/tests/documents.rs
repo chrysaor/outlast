@@ -284,6 +284,20 @@ fn the_parts_of_a_projection_keep_their_documented_names() {
     assert_eq!(names, ["pages/0-of-3", "pages/1-of-3", "pages/2-of-3"]);
 }
 
+#[tokio::test]
+async fn a_deadline_notifier_sends_an_empty_payload_on_the_documented_channel() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let mut listener = PgListener::connect_with(&pool).await.unwrap();
+    listener.listen("outlast_deadline").await.unwrap();
+    outlast::deadline::Notifier::new(pool.clone()).notify();
+    let heard = within("the deadline notification", listener.recv())
+        .await
+        .unwrap();
+    assert_eq!(heard.channel(), outlast::deadline::CHANNEL);
+    assert_eq!(heard.payload(), "");
+}
+
 #[test]
 fn the_names_that_outlast_stores_or_sends_are_listed() {
     let section = section(
@@ -300,6 +314,7 @@ fn the_names_that_outlast_stores_or_sends_are_listed() {
         BTreeSet::from([
             "durably-saga:<kind>",
             "outlast_outbox:<key>",
+            "outlast_deadline",
             "outlast_outbox",
             "<name>/<index>-of-<parts>",
         ])

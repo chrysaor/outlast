@@ -6,7 +6,7 @@ on:
       job:
         description: One job to run, or all
         type: choice
-        options: [all, outbox, compare, parts, kurrent]
+        options: [all, outbox, compare, deadline-wake, parts, kurrent]
         default: all
       rounds:
         description: Rounds of each mode, the median is reported
@@ -59,7 +59,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   compare:
-    if: inputs.job == 'all' || inputs.job == 'compare'
+    if: inputs.job == 'all' || inputs.job == 'compare' || inputs.job == 'deadline-wake'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -73,14 +73,22 @@ jobs:
           LOAD_INPUT: ${{ inputs.load }}
           STATEMENTS_INPUT: ${{ inputs.statements }}
           ANALYZE_INPUT: ${{ inputs.analyze }}
+          JOB_INPUT: ${{ inputs.job }}
         run: |
           set -o pipefail
           if [ "$LOAD_INPUT" != all ]; then export LOAD="$LOAD_INPUT"; fi
           if [ "$STATEMENTS_INPUT" = true ]; then export STATEMENTS=1; fi
           if [ "$ANALYZE_INPUT" = true ]; then export ANALYZE=1; fi
           nproc
-          cargo run --release -p outlast-bench --bin compare | tee compare.txt
-          cargo run --release -p outlast-bench --bin deadlines | tee -a compare.txt
+          if [ "$JOB_INPUT" = deadline-wake ]; then
+            cargo build --release --locked -p outlast-bench --bin deadlines
+            MEASURE_IDLE=1 ROUNDS=1 LOAD=immediate SYSTEMS=outlast-2,notify-2-1s target/release/deadlines | tee compare.txt
+            LOAD=immediate SYSTEMS=outlast-2,notify-2,notify-2-1s,pgmq target/release/deadlines | tee -a compare.txt
+            ANALYZE=1 LOAD=wave SYSTEMS=outlast-2c4b16,notify-2c4b16,pgmq-c4 target/release/deadlines | tee -a compare.txt
+          else
+            cargo run --release -p outlast-bench --bin compare | tee compare.txt
+            cargo run --release -p outlast-bench --bin deadlines | tee -a compare.txt
+          fi
           {
             echo '```'
             cat compare.txt

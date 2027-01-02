@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- After scheduling an earlier deadline, call `DeadlineWorker::wake` to get a local handle or use `deadline::Notifier` with `deadline::wake_on_notify` across processes. Signal after commit. The default polling interval is unchanged.
+
 ### Changed
 
 - When only one key remains in the outbox, a dispatcher stops its search at the first message of that key, even when it cannot send that message yet.

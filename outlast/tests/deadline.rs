@@ -1565,3 +1565,113 @@ async fn a_claim_planned_while_no_deadline_is_due_still_reaches_them_through_an_
         "a claim planned while nothing was due reads the whole table:\n{plan}"
     );
 }
+
+enum Signal {
+    Local,
+    Remote,
+    Missed,
+}
+
+async fn wake_sleeping_worker(signal: Signal) {
+    use outlast::deadline::{CHANNEL, Notifier, wake_on_notify};
+
+    let db = database().await;
+    let pool = db.pool().await;
+    let mut options = WorkerConfig::default();
+    if !matches!(signal, Signal::Missed) {
+        options.poll_interval = Duration::from_secs(3600);
+    }
+    let worker = DeadlineWorker::new(db.pool().await, Probe::new("awake"), options);
+    let wake = worker.wake();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let (ready, waiting) = tokio::sync::oneshot::channel();
+    schedule(&pool, "reminder", &0, Duration::from_secs(1800))
+        .await
+        .unwrap();
+    let running = tokio::spawn(async move {
+        worker
+            .run(async {
+                ready.send(()).unwrap();
+                let _ = stopped.await;
+            })
+            .await;
+    });
+    within("the first claim to finish", waiting).await.unwrap();
+    let (end, ended) = tokio::sync::oneshot::channel();
+    let listener = if matches!(signal, Signal::Remote) {
+        assert_eq!(CHANNEL, "outlast_deadline");
+        let listening = db.pool().await;
+        let signal = wake.clone();
+        let task = tokio::spawn(async move {
+            wake_on_notify(&listening, signal, async {
+                let _ = ended.await;
+            })
+            .await
+            .unwrap();
+        });
+        let connected = || async {
+            sqlx::query_scalar::<_, i32>(
+                "SELECT pid FROM pg_stat_activity WHERE state = 'idle' AND rtrim(query, ';') = 'LISTEN \"outlast_deadline\"'",
+            ).fetch_optional(&pool).await.unwrap()
+        };
+        let first = eventually("a listening connection", connected).await;
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(first)
+            .execute(&pool)
+            .await
+            .unwrap();
+        eventually("the listener to reconnect", || async {
+            connected().await.filter(|pid| *pid != first)
+        })
+        .await;
+        Some(task)
+    } else {
+        None
+    };
+
+    let mut tx = pool.begin().await.unwrap();
+    let id = schedule(&mut *tx, "reminder", &1, Duration::ZERO)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE outlast_deadline SET due_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(id.0)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    match signal {
+        Signal::Remote => Notifier::new(db.pool().await).notify(),
+        Signal::Local => wake.wake(),
+        Signal::Missed => {}
+    }
+    eventually("only the newly committed deadline to run", || async {
+        (effects(&pool).await.len() == 1).then_some(())
+    })
+    .await;
+    stop.send(()).unwrap();
+    within("the worker to stop", running).await.unwrap();
+    if let Some(task) = listener {
+        end.send(()).unwrap();
+        within("the listener to stop", task).await.unwrap();
+    }
+    let ran: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT deadline_id FROM effect")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ran, [id.0]);
+}
+
+#[tokio::test]
+async fn a_local_wake_interrupts_the_wait_for_a_later_deadline() {
+    wake_sleeping_worker(Signal::Local).await;
+}
+
+#[tokio::test]
+async fn a_deadline_notify_wakes_a_sleeping_worker_after_reconnect() {
+    wake_sleeping_worker(Signal::Remote).await;
+}
+
+#[tokio::test]
+async fn a_missed_wake_leaves_the_deadline_for_the_next_poll() {
+    wake_sleeping_worker(Signal::Missed).await;
+}

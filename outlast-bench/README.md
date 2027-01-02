@@ -54,6 +54,7 @@ Each ordered run prints the number checked, receipts per second from producer st
 
 | Load | What it does |
 | --- | --- |
+| immediate | One producer commits 300 deadlines due immediately, pausing 20 ms between them |
 | spread | One producer schedules 300 deadlines, one every 20 ms, each due 1 s later |
 | backlog | As spread, over 500,000 deadlines or messages already waiting, due in an hour and analyzed before the run |
 | wave | Eight producers schedule 1500 deadlines each, all due at the same moment 10 s after the start |
@@ -62,12 +63,16 @@ Each ordered run prints the number checked, receipts per second from producer st
 | --- | --- |
 | outlast-2-1s | Two processes, one `DeadlineWorker` each, polling every second, the old default |
 | outlast-2 | Two processes, one `DeadlineWorker` each, with the default `WorkerConfig` |
+| notify-2, notify-2-1s | Two workers, each with a LISTEN connection, polling every 100 ms or 1 s. One shared notifier signals after each commit |
+| notify-2c4b16 | Like outlast-2c4b16 with a listener per worker and a shared notifier |
 | outlast-2x16 | Two processes, 16 workers each on one pool: as many deadlines at once as pgmq |
 | outlast-2c16 | Two processes, one `DeadlineWorker` each, with `concurrency` 16 |
 | outlast-2b16 | Two processes, one `DeadlineWorker` each, with `batch` 16: 32 deadlines at once in two transactions, as pgmq |
 | outlast-2c4b16 | Two processes, one `DeadlineWorker` each, with `concurrency` 4 and `batch` 16: 128 deadlines at once in eight transactions, as pgmq-c4 |
 | pgmq | Two consumers of 16 at a time, as in `compare` |
 | pgmq-c4 | Eight consumers of 16 at a time, four in each process |
+
+The Bench workflow runs the following comparisons with `job=deadline-wake`. Run `LOAD=immediate SYSTEMS=outlast-2,notify-2,notify-2-1s,pgmq ROUNDS=5 make bench BENCH=deadlines`. With `MEASURE_IDLE=1`, outlast also counts claim statements across both workers over ten idle seconds with `pg_stat_statements`. Run `LOAD=wave ANALYZE=1 SYSTEMS=outlast-2c4b16,notify-2c4b16,pgmq-c4 ROUNDS=5 make bench BENCH=deadlines` to compare rates from the common due time through the last handler write. After shutdown each wallet must have been debited once.
 
 `late` is the time from the due time to the end of the handler's write, before the deadline is deleted and its transaction commits, for every system. Both times are read from the clock of the database: the due time from `now()` where the deadline is scheduled, and the end of the write from `clock_timestamp()` in the statement that writes. The clock of the benchmark process takes no part, so a gap between it and the database does not move the numbers.
 

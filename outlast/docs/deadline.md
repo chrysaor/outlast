@@ -79,6 +79,36 @@ async fn run_worker(pool: PgPool, shutdown: impl Future<Output = ()>) {
 
 `run` outlives a panic. A handler that panics is rolled back and retried like one that returned an error, with `panicked: ` and the message of the panic as its error, and the attempt counts toward `max_attempts`. The worker goes on with the next deadline. `DeadlineWorker::panics` returns the count of the panics it outlived: take it before the worker moves into its task, and serve it as a metric. `run_once` catches nothing, so a panic there unwinds into the caller and the deadline waits for its lease.
 
+## Wake a sleeping worker
+
+A worker already wakes at the next due time it has seen. When a transaction commits a deadline due sooner, tell the worker to check again. Take `let wake = worker.wake();` before starting `worker.run(...)` in this process and call `wake.wake()` after commit. A wake never interrupts a handler or makes a future deadline due.
+
+Across processes, run [`wake_on_notify`] beside the worker and share one [`Notifier`] among producers. The listener needs a connection of its own for `LISTEN`. Leave connections for the worker and the notifier. Use a shutdown signal for each task.
+
+```rust,no_run
+use outlast::deadline::{self, DeadlineHandler, DeadlineWorker, Notifier};
+use sqlx::PgPool;
+use std::time::Duration;
+
+async fn listen<H: DeadlineHandler>(
+    pool: PgPool,
+    worker: &DeadlineWorker<H>,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<(), sqlx::Error> {
+    deadline::wake_on_notify(&pool, worker.wake(), shutdown).await
+}
+
+async fn remind(pool: &PgPool, notifier: &Notifier, id: i64) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    deadline::schedule(&mut *tx, "reminder", &id, Duration::ZERO).await?;
+    tx.commit().await?;
+    notifier.notify();
+    Ok(())
+}
+```
+
+Construct `Notifier::new(pool.clone())` inside Tokio. It sends an empty notification on `outlast_deadline` in the background. Pending requests coalesce. A failed send, a disconnected listener or a process that stops between commit and notify can lose a wake. Polling continues. A longer `poll_interval` reduces idle queries and can delay work after a missed wake. Scheduling, retrying and moving a saga do not notify on their own. Notify after the surrounding transaction commits when an earlier deadline matters.
+
 ## The table
 
 You can read `outlast_deadline`: the names and the types of these columns do not change, and a later release can add more. Only the API writes rows.

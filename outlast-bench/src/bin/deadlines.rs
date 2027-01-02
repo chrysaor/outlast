@@ -63,6 +63,9 @@ impl DeadlineHandler for Expire {
 #[derive(Clone, Copy, PartialEq)]
 enum System {
     OutlastSlow,
+    Notify,
+    NotifySlow,
+    NotifyBatch,
     Outlast,
     OutlastWide,
     OutlastConcurrent,
@@ -76,6 +79,9 @@ impl System {
     fn name(self) -> &'static str {
         match self {
             System::OutlastSlow => "outlast-2-1s",
+            System::Notify => "notify-2",
+            System::NotifySlow => "notify-2-1s",
+            System::NotifyBatch => "notify-2c4b16",
             System::Outlast => "outlast-2",
             System::OutlastWide => "outlast-2x16",
             System::OutlastConcurrent => "outlast-2c16",
@@ -88,7 +94,7 @@ impl System {
 
     fn config(self) -> WorkerConfig {
         match self {
-            System::OutlastSlow => {
+            System::OutlastSlow | System::NotifySlow => {
                 let mut changed = WorkerConfig::default();
                 changed.poll_interval = Duration::from_secs(1);
                 changed
@@ -103,7 +109,7 @@ impl System {
                 changed.batch = EACH_TAKES as u32;
                 changed
             }
-            System::OutlastBatchConcurrent => {
+            System::OutlastBatchConcurrent | System::NotifyBatch => {
                 let mut changed = WorkerConfig::default();
                 changed.concurrency = 4;
                 changed.batch = EACH_TAKES as u32;
@@ -239,7 +245,9 @@ async fn run(system: System, load: &Load) -> Outcome {
             .chain([WALLET])
             .collect(),
     };
-    let statements = std::env::var_os("STATEMENTS").is_some();
+    let idle = std::env::var_os("MEASURE_IDLE").is_some()
+        && !matches!(system, System::Pgmq | System::PgmqConcurrent);
+    let statements = idle || std::env::var_os("STATEMENTS").is_some();
     let db = start(migrations, statements).await;
     let probe = db.pool().await;
     if load.waiting > 0 {
@@ -276,6 +284,10 @@ async fn run(system: System, load: &Load) -> Outcome {
     let stop = Stop(stop);
     let before = stats(&probe).await;
 
+    let notifying = matches!(
+        system,
+        System::Notify | System::NotifySlow | System::NotifyBatch
+    );
     let mut tasks = Vec::new();
     for _ in 0..PROCESSES {
         match system {
@@ -298,6 +310,16 @@ async fn run(system: System, load: &Load) -> Outcome {
                 for _ in 0..workers {
                     let worker =
                         DeadlineWorker::new(pool.clone(), Expire(record.clone()), system.config());
+                    if notifying {
+                        let wake = worker.wake();
+                        let listening = pool.clone();
+                        let stopping = stop.clone();
+                        tasks.push(tokio::spawn(async move {
+                            deadline::wake_on_notify(&listening, wake, stopping.stopped())
+                                .await
+                                .unwrap();
+                        }));
+                    }
                     let stop = stop.clone();
                     tasks.push(tokio::spawn(async move {
                         worker.run(stop.stopped()).await;
@@ -307,15 +329,40 @@ async fn run(system: System, load: &Load) -> Outcome {
         }
     }
 
+    if notifying {
+        outlast_testkit::eventually("both listeners", || async {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE state = 'idle' AND query LIKE 'LISTEN %outlast_deadline%'",
+            ).fetch_one(&probe).await.unwrap();
+            (count == PROCESSES as i64).then_some(())
+        }).await;
+    }
+    if idle {
+        reset_statements(&probe).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let calls: i64 = sqlx::query_scalar(
+            "SELECT calls FROM pg_stat_statements WHERE query LIKE 'WITH taken AS (%outlast_deadline%'",
+        ).fetch_one(&probe).await.unwrap();
+        println!(
+            "{} idle claims in 10 s across {PROCESSES} workers: {calls}",
+            system.name()
+        );
+        reset_statements(&probe).await;
+    }
+    let notifier = notifying.then(|| deadline::Notifier::new(probe.clone()));
     let wave = database_now(&probe).await + i64::try_from(load.after.as_micros()).unwrap();
     let mut producers = Vec::new();
     for p in 0..load.producers {
         let pool = db.pool().await;
         let (each, pause, after, together) = (load.each, load.pause, load.after, load.together);
+        let notifier = notifier.clone();
         producers.push(tokio::spawn(async move {
             for n in 0..each {
                 let due = together.then_some(wave);
                 schedule(system, &pool, &format!("k{p}-{n}"), due, after).await;
+                if let Some(notifier) = &notifier {
+                    notifier.notify();
+                }
                 if !pause.is_zero() {
                     tokio::time::sleep(pause).await;
                 }
@@ -351,10 +398,23 @@ async fn run(system: System, load: &Load) -> Outcome {
     if statements {
         print_statements(&probe, system.name(), "deadline", expected).await;
     }
+    let completed: i64 = sqlx::query_scalar("SELECT count(*) FROM wallet WHERE balance = 0")
+        .fetch_one(&probe)
+        .await
+        .unwrap();
+    assert_eq!(completed, expected as i64);
     probe.close().await;
 
     let mut sorted = record.latencies.lock().unwrap().clone();
     sorted.sort_unstable();
+    assert_eq!(sorted.len(), expected);
+    if load.together {
+        println!(
+            "{} wave through last handler write: {:.0}/s",
+            system.name(),
+            expected as f64 * 1000.0 / percentile(&sorted, 1.0)
+        );
+    }
     let outcome = Outcome {
         p50: percentile(&sorted, 0.50),
         p99: percentile(&sorted, 0.99),
@@ -387,6 +447,9 @@ async fn main() {
     let systems: Vec<System> = [
         System::OutlastSlow,
         System::Outlast,
+        System::Notify,
+        System::NotifySlow,
+        System::NotifyBatch,
         System::OutlastWide,
         System::OutlastConcurrent,
         System::OutlastBatch,
@@ -402,6 +465,15 @@ async fn main() {
     })
     .collect();
     let loads = [
+        Load {
+            name: "immediate",
+            producers: 1,
+            each: 300,
+            pause: Duration::from_millis(20),
+            after: Duration::ZERO,
+            together: false,
+            waiting: 0,
+        },
         Load {
             name: "spread",
             producers: 1,

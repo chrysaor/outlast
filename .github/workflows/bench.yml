@@ -87,6 +87,9 @@ jobs:
             ANALYZE=1 LOAD=wave SYSTEMS=outlast-2c4b16,notify-2c4b16,pgmq-c4 target/release/deadlines | tee -a compare.txt
           else
             cargo run --release -p outlast-bench --bin compare | tee compare.txt
+            if [ "$LOAD_INPUT" = all ]; then
+              cargo run --release --locked -p outlast-bench --bin restart | tee -a compare.txt
+            fi
             cargo run --release -p outlast-bench --bin deadlines | tee -a compare.txt
           fi
           {

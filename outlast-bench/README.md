@@ -38,6 +38,48 @@ The load idle publishes nothing for 10 s and reports the commits, WAL and flushe
 
 `commits/msg` is the count of transactions the server committed during a run, `xact_commit` of `pg_stat_database`, divided by the messages: it counts the publishing transactions, the claims, the deletes and the polls that found nothing. `wal B/msg` is the WAL the server wrote, `wal_bytes` of `pg_stat_wal`, and `fsyncs/msg` the flushes of WAL to disk, `fsyncs` of `pg_stat_io`, each divided by the messages: a commit that wrote nothing flushes nothing, so these say what the commits cost the disk. The plain pgmq reader does not enforce key order. The two loads below use its FIFO reader.
 
+## Outbox contention and restart
+
+Run `make bench BENCH=restart` with Docker or select the Bench job
+`compare` with load `all`. The [drill](src/bin/restart.rs) starts a new
+PostgreSQL server for each case and rotates the order over three rounds.
+
+Eight producers each commit 40 transactions. Each transaction credits a
+wallet and publishes one message. With one wallet the update serializes
+all producers. With eight wallets each producer has its own row. Sharing
+a message key still serializes publication until commit. With eight keys
+each producer also has its own key. Use separate keys only when the
+application needs no order between them.
+
+The drill records each ID after publish while the key lock is still held.
+After all producers commit, it refuses the first send, retries immediately,
+then drops the dispatcher future after the receiver commits and before
+the acknowledgement. A replacement uses the same consumer name and a
+fresh dispatcher. Attempt three must find the original ID in the inbox.
+The receiver writes its inbox record and effect in one transaction. The
+drill checks the total credited, every effect and every acknowledgement
+against the recorded IDs in order per key, and an empty outbox.
+
+Local arm64, PostgreSQL 18.7, outlast at 0436b08. Times in ms are the
+median and range of three per-run p50 values. The command also prints
+p95 and p99. The transaction includes begin, both calls, recording the ID
+and commit. These are elapsed times including database work and network
+round trips. The three cases help locate contention without timing a lock
+directly.
+
+| Wallets | Keys | Update | Publish | Transaction |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 3.37 (3.20-4.60) | 0.30 (0.29-0.40) | 4.39 (4.19-6.03) |
+| 8 | 1 | 0.31 (0.31-0.32) | 2.58 (2.53-2.60) | 3.62 (3.54-3.62) |
+| 8 | 8 | 0.48 (0.43-0.48) | 0.47 (0.43-0.48) | 2.04 (1.91-2.14) |
+
+All nine runs applied 320 messages each. Recovery took 509.5 ms at the
+median (497.6-512.5 ms) from interruption to confirmation of the retried
+message. The 500 ms lease started before the receiver committed. The
+replacement polls at 20 ms when idle. The drill simulates a lost reply
+inside one process. It excludes process startup, external brokers and
+the time to drain the rest of the queue from the recovery measurement.
+
 ## Repeated keys
 
 Run `LOAD=hot SYSTEMS=outlast-poll-100,pgmq-fifo ROUNDS=5 make bench BENCH=compare` and repeat with `LOAD=uniform` and `LOAD=pair`. Eight producers publish 400 messages each without pauses. Each producer visits all 64 keys in the uniform load. Each key gets 50 messages. In the pair load each producer alternates between two keys, for 1,600 messages per key. In the hot load one key gets 80% of the messages and the rest rotate across 63 keys.

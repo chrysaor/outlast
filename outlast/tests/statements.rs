@@ -322,3 +322,47 @@ async fn enabling_extensions_adds_no_statement_to_a_short_send() {
     }
     assert_eq!(counts[0], counts[1]);
 }
+
+#[tokio::test]
+async fn a_dispatcher_skips_the_tail_of_a_single_blocked_key() {
+    let (_db, pool) = counting().await;
+    let dispatcher = Dispatcher::new(pool.clone(), Nothing, DispatcherConfig::default());
+    outbox::publish(&pool, "busy", "unknown", &0).await.unwrap();
+    sqlx::query(
+        "INSERT INTO outlast_outbox (message_id, key, kind, payload, available_at) \
+         SELECT gen_random_uuid(), 'busy', 'charged', '{}', now() - interval '1 hour' \
+         FROM generate_series(1, 20000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE outlast_outbox")
+        .execute(&pool)
+        .await
+        .unwrap();
+    forget_sent(&pool).await;
+    assert_eq!(dispatcher.run_once().await.unwrap(), None);
+    let blocks: i64 = sqlx::query_scalar(
+        "SELECT shared_blks_hit + shared_blks_read FROM pg_stat_statements \
+         WHERE query LIKE 'UPDATE outlast_outbox%lease_token%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(blocks < 1000, "the claim accessed {blocks} blocks");
+
+    let other = outbox::publish(&pool, "other", "charged", &1)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE outlast_outbox SET available_at = now() - interval '1 hour' WHERE message_id = $1",
+    )
+    .bind(other)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        dispatcher.run_once().await.unwrap(),
+        Some(outbox::Outcome::Delivered(other))
+    );
+}

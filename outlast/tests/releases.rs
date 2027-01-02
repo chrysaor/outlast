@@ -236,6 +236,7 @@ macro_rules! release {
 
 release!(current, outlast);
 release!(released, outlast_released);
+release!(older, outlast_older);
 
 async fn run(pool: &PgPool, sql: &'static str) {
     sqlx::raw_sql(sql).execute(pool).await.unwrap();
@@ -280,24 +281,27 @@ fn the_release_the_tests_run_beside_is_the_last_one() {
 
 #[test]
 fn the_migrations_of_the_last_release_are_the_first_of_the_current_ones() {
-    for (released, current) in [
-        (released::outbox::MIGRATIONS, current::outbox::MIGRATIONS),
-        (released::inbox::MIGRATIONS, current::inbox::MIGRATIONS),
-        (
-            released::deadline::MIGRATIONS,
-            current::deadline::MIGRATIONS,
-        ),
-        (released::saga::MIGRATIONS, current::saga::MIGRATIONS),
-        (released::events::MIGRATIONS, current::events::MIGRATIONS),
-        (
-            released::projection::MIGRATIONS,
-            current::projection::MIGRATIONS,
-        ),
-    ] {
-        let current: Vec<_> = current.iter().map(|m| (m.part, m.name, m.sql)).collect();
-        let released: Vec<_> = released.iter().map(|m| (m.part, m.name, m.sql)).collect();
-        assert!(current.starts_with(&released), "{released:?}");
+    macro_rules! entries {
+        ($release:ident, $part:ident) => {
+            $release::$part::MIGRATIONS
+                .iter()
+                .map(|m| (m.part, m.name, m.sql))
+                .collect::<Vec<_>>()
+        };
     }
+    macro_rules! check {
+        ($part:ident) => {{
+            let current = entries!(current, $part);
+            assert!(current.starts_with(&entries!(released, $part)));
+            assert!(current.starts_with(&entries!(older, $part)));
+        }};
+    }
+    check!(outbox);
+    check!(inbox);
+    check!(deadline);
+    check!(saga);
+    check!(events);
+    check!(projection);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -626,6 +630,8 @@ macro_rules! between {
 
 between!(from_the_last_release_to_the_current, released, current);
 between!(from_the_current_release_to_the_last, current, released);
+between!(from_0_7_3_to_the_current, older, current);
+between!(from_the_current_to_0_7_3, current, older);
 
 #[tokio::test]
 async fn rows_written_before_the_later_migrations_are_read_after_them() {
@@ -746,6 +752,8 @@ async fn the_last_release_respects_an_extended_lease_and_recovers_after_the_send
     })
     .await;
     assert!(old.run_once().await.unwrap().is_none());
+    let legacy = older::dispatcher(&pool, Work::of("older"));
+    assert!(legacy.run_once().await.unwrap().is_none());
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     let result = eventually("old dispatcher to take over", || async {

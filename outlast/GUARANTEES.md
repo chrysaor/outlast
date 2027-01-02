@@ -185,7 +185,7 @@ At most this many statements reach the server for a call in your transaction, co
 
 ## Two releases on one database
 
-While you deploy, the workers of two releases run on the same tables. The tests run the last release on crates.io beside the current code.
+While you deploy, the workers of two releases run on the same tables. The tests run the last release on crates.io beside the current code. They also check the migration prefix and the same-key publish lock with 0.7.3. Takeover, projection resume and saga handoff run in both directions with each release. A 0.7.3 dispatcher also checks the extended lease before the last release takes over.
 
 | Guarantee | Relies on | Test |
 | --- | --- | --- |

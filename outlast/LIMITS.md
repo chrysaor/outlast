@@ -150,5 +150,5 @@ These limits and assumptions are read from the source. No test shows them.
 
 - The clock of a server is never moved. `tests/clock.rs` puts a `now()` of its own before that of PostgreSQL and moves that one, so it shows what outlast does with the time it reads, and not what PostgreSQL does.
 - The tests run at `READ COMMITTED` but those of `tests/isolation.rs`, one of `tests/deadline_lease.rs` and three appends of `tests/events.rs`. The tests run on one minor version of each PostgreSQL major version from 15 to 19, and no older one. The replica of `tests/failover.rs` follows by streaming replication. No test runs through a tool or a cloud service that fails over by itself, or with two servers that take writes at once.
-- The tests of two releases on one database run the current code beside the last release only, not beside an older one.
+- The [shared database tests](GUARANTEES.md#two-releases-on-one-database) cover the current code with the last release and selected cases with 0.7.3. They do not run every pair of releases.
 - No test measures a delay under load.

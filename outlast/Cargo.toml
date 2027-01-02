@@ -31,7 +31,8 @@ tracing = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
-outlast-released = { package = "outlast", version = "=1.0.0-rc.1" }
+outlast-released = { package = "outlast", version = "=1.0.0-rc.2" }
+outlast-older = { package = "outlast", version = "=0.7.3" }
 outlast-testkit = { path = "../outlast-testkit" }
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time", "test-util"] }

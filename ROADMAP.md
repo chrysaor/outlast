@@ -78,7 +78,7 @@ You will read the tables of outlast: for a dashboard, for an alert, for a questi
 
 ### Two releases on one database
 
-Any two releases of one major can run their workers on the same tables at the same time. So can the last release of a major and the first of the next. [GUARANTEES.md](outlast/GUARANTEES.md#two-releases-on-one-database) names the tests, which run the workers of the last release beside those of the current code.
+Any two releases of one major can run their workers on the same tables at the same time. So can the last release of a major and the first of the next. [GUARANTEES.md](outlast/GUARANTEES.md#two-releases-on-one-database) names the tests, which run the current code beside the last release and also check handoffs with 0.7.3.
 
 Your own messages need the same care from you. `Transport::kinds`, `DeadlineHandler::kinds`, `Leave` and `Error::UnknownState` are there for it, and [GUARANTEES.md](outlast/GUARANTEES.md) names the test of each.
 
@@ -189,7 +189,7 @@ A minor release can add these, so none of them holds 1.0 back. None is promised:
 
 - An append of a batch in one round trip, as a choice. It needs a function in your database, so the default path stays without it (issue 56).
 - A library snapshot API only if [the example](outlast/docs/events.md#restore-from-a-snapshot) and `read_stream` leave a recurring problem. The [snapshot benchmark](outlast-bench/README.md#snapshot) measures the tradeoff.
-- A test for each line of "What no test covers" in LIMITS.md that a test can reach, such as an older release beside the current one.
+- A test for each line of "What no test covers" in LIMITS.md that a test can reach, such as measuring delay under load.
 
 ## Not planned
 

@@ -186,7 +186,7 @@ The order below is the order of experiments as of 2027-01-02. None is a release 
 A minor release can add these, so none of them holds 1.0 back. None is promised: each is decided by the three steps of [AGENTS.md](AGENTS.md#direction).
 
 - An append of a batch in one round trip, as a choice. It needs a function in your database, so the default path stays without it (issue 56).
-- Snapshots for `events::load`.
+- A library snapshot API only if [the example](outlast/docs/events.md#restore-from-a-snapshot) and `read_stream` leave a recurring problem. The [snapshot benchmark](outlast-bench/README.md#snapshot) measures the tradeoff.
 - A test for each line of "What no test covers" in LIMITS.md that a test can reach, such as an older release beside the current one.
 
 ## Not planned

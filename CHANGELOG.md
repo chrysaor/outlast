@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The `snapshot` example restores an application snapshot with `events::read_stream` and falls back to full replay when the saved event does not match.
 - After scheduling an earlier deadline, call `DeadlineWorker::wake` to get a local handle or use `deadline::Notifier` with `deadline::wake_on_notify` across processes. Signal after commit. The default polling interval is unchanged.
 
 ### Changed

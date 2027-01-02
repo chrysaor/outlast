@@ -102,6 +102,11 @@ test = true
 required-features = ["events"]
 
 [[example]]
+name = "snapshot"
+test = true
+required-features = ["events"]
+
+[[example]]
 name = "quickstart_projection"
 test = true
 required-features = ["projection"]

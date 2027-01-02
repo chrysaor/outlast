@@ -112,6 +112,7 @@ jobs:
           if [ "$STATEMENTS_INPUT" = true ]; then export STATEMENTS=1; fi
           nproc
           cargo run --release -p outlast-bench --bin parts | tee parts.txt
+          cargo run --release --locked -p outlast-bench --bin snapshot | tee -a parts.txt
           {
             echo '```'
             cat parts.txt

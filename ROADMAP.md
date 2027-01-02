@@ -156,32 +156,40 @@ In Rust, none of the three crates that AGENTS.md names is at 1.0: obix is at 0.2
 
 The API is ready: the code of 0.7.0 has the breaks that 1.0 needs, and [CHANGELOG.md](CHANGELOG.md) lists each with the code before and after. A later release can add a field to a config or to what a call returns, and a case to an error or an outcome. `Receipt`, `Delivery`, `Expected` and `Appended` stay closed: a new answer there needs a decision from you, so it is a new major.
 
-Each row is done when its check passes in CI.
+CI checks compatibility and the examples. Production use needs evidence from a service owner.
 
-| What | Done when | On 2026-12-26 |
+| What | Done when | On 2027-01-02 |
 | --- | --- | --- |
 | Each number has its benchmark | Issue 12 is closed, or what is left of it is a line of LIMITS.md | Done: issue 12 is closed |
 | The rules are where a user looks | The Requirements of the README and "Supported versions" of SECURITY.md say what this page says, and link it | Done |
 | Every row of [Convenient and light](#convenient-and-light) | Its check passes | Done: each row names its check, and CI runs them |
-| A service has used it | A service outside this repository has run on 0.7.0 or later in production for a month, and nothing it met needs a break of the API. A break starts the month again | Open |
-| 1.0.0 is a release candidate that nothing was changed in | `cargo semver-checks` and the diff of `outlast/migrations` show no change between the last candidate and 1.0.0 | Open: compare the final candidate with 1.0.0 before publishing. The first candidate is 1.0.0-rc.1 |
+| A service has used it | A service outside this repository has run on 0.7.0 or later in production for a month, and nothing it met needs a break of the API. A break starts the month again | Open. Record the version, dates in production and any API changes the service needed. The first eligible release was [0.7.0](https://github.com/chrysaor/outlast/tree/v0.7.0) on 2026-12-23. |
+| 1.0.0 is a release candidate that nothing was changed in | `cargo semver-checks` and the diff of `outlast/migrations` show no change between the last candidate and 1.0.0 | Open. The [changes since rc.2](https://github.com/chrysaor/outlast/compare/v1.0.0-rc.2...0436b08) include the outbox claim and deadline wake API. Migrations are unchanged. |
+
+To include the current library changes in 1.0, first put them in another
+candidate. After it is published, update the baseline in
+[`step_semver`](scripts/verify.sh). Before 1.0, run `make semver` and
+compare the final candidate with the proposed release using
+`git diff --exit-code <candidate-tag> HEAD -- outlast/src outlast/migrations`.
+Review the manifest and public documentation as well. A compatible API
+addition can pass the semver check and still change the candidate.
 
 The two workers can now extend a lease during a [send](outlast/docs/outbox.md#slow-sends) or a [deadline handler](outlast/docs/deadline.md) (issue 102). Both options default to off. Neither changes the release criteria above.
 
 ## Performance and feature plan
 
-The order below is the order of experiments as of 2027-01-02. None is a release condition. Keep the defaults and the guarantees of the release candidate. Measure on the same machine, alternate the order of the runs and publish the range as well as the median. Drop a change whose benefit does not pay for its maintenance and operation.
+The first experiments are complete as of 2027-01-02. None is a release
+condition. Compare runs on the same machine, alternate run order and report
+the median and range. Keep the current defaults.
 
-| Priority | Question | Evidence for a decision |
+| Experiment | Decision and evidence | What remains |
 | --- | --- | --- |
-| P0 | How long does a message wait behind a busy key? | Compare [repeated keys](outlast-bench/README.md#repeated-keys) with [pgmq FIFO](https://pgmq.github.io/pgmq/latest/fifo-queues/). Check order and count before comparing rates. Then separate contention on the business row from contention on the key, and test a failed send and a worker restart. |
-| P1 | Can a deadline committed while a worker sleeps run sooner? | Compare polling with an optional wake after commit, including a lost wake. Aim to halve p99 for immediate work, cut idle statements by 80% with a longer poll and lose at most 5% of throughput in a wave. Count connections and empty polls across workers. |
-| P2 | How much does a long stream cost to load? | Compare full replay with a caller's snapshot and the tail from `read_stream`. Check the same state and version after concurrent appends and a stale snapshot. Count the cost of writing snapshots too. |
-| P3 | Can an operator find and recover stalled work? | Run the [recovery drill](outlast/examples/recovery/README.md) with the existing outbox, deadline and projection queries. Check the recorded gaps against real incidents before adding an API. |
-| P4 | Do frequent batch appends justify a database function? | Revisit [issue 56](https://github.com/chrysaor/outlast/issues/56) with a real workload. Compare [one and ten events](outlast-bench/README.md#batch-appends-at-different-delays) against SQL and KurrentDB at several network delays. Keep the default free of functions. |
-| P5 | What does it cost to change the number of projection parts? | Measure replay time, lag and recovery after a runner stops with [the existing parts](outlast/docs/projection.md#split-a-projection-into-parts). Keep models that need order across streams on one runner. |
-
-The [P5 rebuild benchmark](outlast-bench/README.md#rebuild-a-projection) compares one, two and four parts. Check every new cursor before switching readers.
+| P0. [Repeated outbox keys](outlast-bench/README.md#repeated-keys) | Keep the [shorter scan](https://github.com/chrysaor/outlast/pull/113) when only one key remains. The hot load drained faster. Uniform median throughput fell 4.2%. | Compare independent business rows with the shared wallet lock. Repeat the ordered load with a failed send and a worker restart. |
+| P1. [Deadline wake](https://github.com/chrysaor/outlast/pull/114) | Keep wake optional. Immediate p99 more than halved. A longer poll cut idle claims by over 80%. Wave throughput stayed within 5% of polling. | Budget a connection per listener and more commits under frequent arrivals. Choose a fallback interval that tolerates a lost signal. |
+| P2. [Stream snapshots](https://github.com/chrysaor/outlast/pull/115) | Keep snapshots in the application. A short tail helped long streams. Short streams saved little. | Include save cost and check the last event ID before trusting the prefix. Use the [snapshot benchmark](outlast-bench/README.md#snapshot) on representative streams. |
+| P3. [Recovery drill](outlast/examples/recovery/README.md) | Existing queries sufficed for the controlled drill. | Check real incidents for missing retry timing, failure identity and lease ownership before adding an API. |
+| P4. [Batch appends](outlast-bench/README.md#batch-appends-at-different-delays) | Keep the function in the benchmark. It helped distant batches of ten in a synthetic workload. | For [issue 56](https://github.com/chrysaor/outlast/issues/56), measure a service's batch mix, conflicts and network delay before taking on a migration and a second append path. |
+| P5. [Projection rebuild](outlast-bench/README.md#rebuild-a-projection) | Two parts reduced replay time here. Four did not consistently improve on two. Release the lease for a planned stop. | Check every new cursor before switching readers. Keep models that need order across streams on one runner. |
 
 ## After 1.0
 

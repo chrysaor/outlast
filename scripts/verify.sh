@@ -94,7 +94,7 @@ step_deny() {
 }
 
 step_semver() {
-  local host sha256 cache archive tool
+  local host sha256 cache archive tool version
   host=$(rustc -vV | sed -n 's/^host: //p')
   case $host in
     aarch64-apple-darwin) sha256=5fcfc7bdf38a7c123c0b423d94300814aefd4169cac330423bebcb5383fe8548 ;;
@@ -108,7 +108,12 @@ step_semver() {
   pinned_tool cargo-semver-checks "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v$SEMVER_CHECKS_VERSION/cargo-semver-checks-$host.tar.gz" "$sha256" "$archive" || return
   tool=$cache/semver-checks
   mkdir -p "$tool" && tar -xzf "$archive" -C "$tool" || return
-  "$tool/cargo-semver-checks" semver-checks --manifest-path outlast/Cargo.toml --default-features
+  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' outlast/Cargo.toml) || return
+  case "$version" in
+    1.0.0-rc.*|1.0.0) set -- --baseline-version 1.0.0-rc.2 --release-type patch ;;
+    *) set -- ;;
+  esac
+  "$tool/cargo-semver-checks" semver-checks --manifest-path outlast/Cargo.toml --default-features "$@"
 }
 
 installed() {

@@ -158,13 +158,36 @@ The API is ready: the code of 0.7.0 has the breaks that 1.0 needs, and [CHANGELO
 
 CI checks compatibility and the examples. Production use needs evidence from a service owner.
 
-| What | Done when | On 2027-01-02 |
+| What | Done when | On 2027-01-03 |
 | --- | --- | --- |
-| Each number has its benchmark | Issue 12 is closed, or what is left of it is a line of LIMITS.md | Done: issue 12 is closed |
+| Each number has its benchmark | Issue 12 is closed, or what is left of it is a line of LIMITS.md | Done. [Issue 12](https://github.com/chrysaor/outlast/issues/12) is closed. |
 | The rules are where a user looks | The Requirements of the README and "Supported versions" of SECURITY.md say what this page says, and link it | Done |
-| Every row of [Convenient and light](#convenient-and-light) | Its check passes | Done: each row names its check, and CI runs them |
+| Every row of [Convenient and light](#convenient-and-light) | Its check passes | Done. Each row names its check in [CI](https://github.com/chrysaor/outlast/actions/runs/53323330208). |
 | A service has used it | A service outside this repository has run on 0.7.0 or later in production for a month, and nothing it met needs a break of the API. A break starts the month again | Open. Record the version, dates in production and any API changes the service needed. The first eligible release was [0.7.0](https://github.com/chrysaor/outlast/tree/v0.7.0) on 2026-12-23. |
-| 1.0.0 is a release candidate that nothing was changed in | `cargo semver-checks` and the diff of `outlast/migrations` show no change between the last candidate and 1.0.0 | Open. The [changes since rc.2](https://github.com/chrysaor/outlast/compare/v1.0.0-rc.2...0436b08) include the outbox claim and deadline wake API. Migrations are unchanged. |
+| 1.0.0 matches the final candidate | `cargo semver-checks` passes and the library source and migrations match the final candidate | Open. The [changes since rc.2](https://github.com/chrysaor/outlast/compare/v1.0.0-rc.2...19e23bc) include the outbox claim and deadline wake API. Migrations are unchanged. |
+
+### Candidate comparison
+
+The [19e23bc tree](https://github.com/chrysaor/outlast/tree/19e23bc) has
+the same ten migration files as rc.2. Six files under `outlast/src`
+differ. The [deadline wake API](outlast/docs/deadline.md#wake-a-sleeping-worker)
+is new. The outbox and deadline share notification code, and the
+[outbox claim](outlast-bench/README.md#around-the-key-limit) now checks
+the oldest message of each key by index for up to 32 keys. The default
+features, runtime dependency declarations and minimum Rust are unchanged.
+The manifest changes cover test dependencies and examples.
+
+The patch comparison with rc.2 passed with default features, with no
+features and with each of the six public features selected separately.
+For the last seven runs, use the checker installed by `make semver` with
+`--only-explicit-features` in place of `--default-features`, adding
+`--features <part>` for a single part. Other combinations were not checked
+individually.
+
+On a clean checkout, `cargo package --locked --manifest-path outlast/Cargo.toml`
+built the local archive. Its source and migrations matched the checkout.
+The [shared database tests](outlast/GUARANTEES.md#two-releases-on-one-database)
+exercise rc.2 and selected handoffs with 0.7.3.
 
 To include the current library changes in 1.0, first put them in another
 candidate. After it is published, update the baseline in
@@ -184,7 +207,7 @@ the median and range. Keep the current defaults.
 
 | Experiment | Decision and evidence | What remains |
 | --- | --- | --- |
-| P0. [Repeated outbox keys](outlast-bench/README.md#repeated-keys) | Keep the [shorter scan](https://github.com/chrysaor/outlast/pull/113) when only one key remains. The hot load drained faster. Uniform median throughput fell 4.2%. | Compare independent business rows with the shared wallet lock. Repeat the ordered load with a failed send and a worker restart. |
+| P0. [Repeated outbox keys](outlast-bench/README.md#repeated-keys) | Keep the [32-key lookup](outlast-bench/README.md#around-the-key-limit). The [restart drill](outlast-bench/README.md#outbox-contention-and-restart) separates wallet and key contention and retries a lost reply. The [sustained load](outlast-bench/README.md#sustained-writes-behind-a-busy-key) measures other keys while one drains. | Measure with a real transport and process restart. With 33 or more keys a claim can still scan a long backlog. |
 | P1. [Deadline wake](https://github.com/chrysaor/outlast/pull/114) | Keep wake optional. Immediate p99 more than halved. A longer poll cut idle claims by over 80%. Wave throughput stayed within 5% of polling. | Budget a connection per listener and more commits under frequent arrivals. Choose a fallback interval that tolerates a lost signal. |
 | P2. [Stream snapshots](https://github.com/chrysaor/outlast/pull/115) | Keep snapshots in the application. A short tail helped long streams. Short streams saved little. | Include save cost and check the last event ID before trusting the prefix. Use the [snapshot benchmark](outlast-bench/README.md#snapshot) on representative streams. |
 | P3. [Recovery drill](outlast/examples/recovery/README.md) | Existing queries sufficed for the controlled drill. | Check real incidents for missing retry timing, failure identity and lease ownership before adding an API. |
@@ -197,7 +220,7 @@ A minor release can add these, so none of them holds 1.0 back. None is promised:
 
 - An append of a batch in one round trip, as a choice. It needs a function in your database, so the default path stays without it (issue 56).
 - A library snapshot API only if [the example](outlast/docs/events.md#restore-from-a-snapshot) and `read_stream` leave a recurring problem. The [snapshot benchmark](outlast-bench/README.md#snapshot) measures the tradeoff.
-- A test for each line of "What no test covers" in LIMITS.md that a test can reach, such as measuring delay under load.
+- A test for each line of "What no test covers" in LIMITS.md that a test can reach, such as testing more pairs of releases on the same database.
 
 ## Not planned
 

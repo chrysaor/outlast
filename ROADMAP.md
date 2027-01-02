@@ -181,6 +181,8 @@ The order below is the order of experiments as of 2027-01-02. None is a release 
 | P4 | Do frequent batch appends justify a database function? | Revisit [issue 56](https://github.com/chrysaor/outlast/issues/56) with a real workload. Compare [one and ten events](outlast-bench/README.md#batch-appends-at-different-delays) against SQL and KurrentDB at several network delays. Keep the default free of functions. |
 | P5 | What does it cost to change the number of projection parts? | Measure replay time, lag and recovery after a runner stops with [the existing parts](outlast/docs/projection.md#split-a-projection-into-parts). Keep models that need order across streams on one runner. |
 
+The [P5 rebuild benchmark](outlast-bench/README.md#rebuild-a-projection) compares one, two and four parts. Check every new cursor before switching readers.
+
 ## After 1.0
 
 A minor release can add these, so none of them holds 1.0 back. None is promised: each is decided by the three steps of [AGENTS.md](AGENTS.md#direction).

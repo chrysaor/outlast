@@ -20,7 +20,7 @@ It is a store and nothing more. It has no command bus, no handler registry and n
 - In a `REPEATABLE READ` or `SERIALIZABLE` transaction an append of several events that another transaction took the place of answers `AppendError::Database`, not `AppendError::Conflict`, because its read does not see the other transaction: the unique violation, or a serialization failure when the other transaction is serializable too. The append rolls back to its savepoint on any failure of the insert of a batch, so your transaction stays usable. An append of one event there answers a serialization failure, and your transaction is aborted. Retry in a new transaction, as the PostgreSQL manual says of both errors in [Serialization Failure Handling](https://www.postgresql.org/docs/current/mvcc-serialization-failure-handling.html).
 - The order of `read_all` is the order in which the transactions began, not the order in which they committed, and it is not the order of `recorded_at`. An event of a transaction that began before the one that wrote the event before it in its stream comes right after that event. Use it to follow the log, not to tell which of two streams changed first.
 - `read_all` returns only the events of transactions that began before every transaction that is still open in the database server. A transaction that stays open, in any database of that server, holds every reader back until it ends. Keep transactions short, and set `idle_in_transaction_session_timeout`.
-- It has no snapshots. `load` reads a stream from its first event.
+- `load` reads from the first event. The application can [restore from a snapshot](#restore-from-a-snapshot) with `read_stream`.
 - An append of one event takes one statement, which reads the stream and inserts the event. An append of several events in a transaction also takes a savepoint and its release, three statements when nothing gets in its way, four more for each time it inserts again and one more when it then answers an error, and a subtransaction with a transaction id of its own. PostgreSQL can slow the snapshots of every session while a transaction has had more than 64 subtransactions that wrote ([Subtransactions](https://www.postgresql.org/docs/current/subxacts.html)). A savepoint the append released still counts, so keep the appends of several events in one transaction, together with your own savepoints, below that. Each conflict of a batch leaves a unique violation in the log of the server.
 - Outside a transaction that sqlx began, with `begin` or `begin_with`, an append of several events first asks the server whether a transaction block is open, one more statement. A transaction begun with a `BEGIN` statement of your own then gets the savepoint like any other, and without a transaction the append takes no savepoint and two statements, because its one insert is all or nothing on its own.
 - It does not hand events to consumers, and it keeps no position for a reader. You call `read_all` and store the position.
@@ -81,6 +81,18 @@ async fn follow(pool: &PgPool, mut after: Position) -> Result<Position, sqlx::Er
 ```
 
 `Position::parts` gives the two numbers of a position to store, and `Position::from_parts` makes the position from them. Store them in the database of the events: a position kept elsewhere can pass new events after a failover that lost commits, see [LIMITS.md](https://github.com/chrysaor/outlast/blob/main/outlast/LIMITS.md#failover-and-replicas).
+
+## Restore from a snapshot
+
+For a long stream that you read often, save the state you have already computed. Run `cargo run --example snapshot` from a checkout. The [example](https://github.com/chrysaor/outlast/blob/main/outlast/examples/snapshot.rs) counts pages read. Its [store](https://github.com/chrysaor/outlast/blob/main/outlast/examples/snapshot/store.rs) uses an application table in the same database. No outlast migration creates it.
+
+1. Save the state, stream kind and id, state format, version and last event id. If the state includes uncommitted events, save it in their transaction so a rollback removes both. A late save cannot replace a newer version of that format.
+2. Read the saved format you understand. Start `read_stream` at `version - 1` so the first row should be the last event the snapshot includes. Check both its version and its id. If the snapshot is missing, ahead of the stream or points at a different event, start over with `load`.
+3. Skip that first row and apply the rest in order. Page from the last applied version. Append decisions with `Expected::Version` of the restored state. If another writer wins, reload and decide again.
+
+Keep the event history. The check cannot detect a wrong page count or a rewritten history that reuses the same event id. Only save state derived from that stream. Change the format when the fold changes. Discard incompatible snapshots when restoring a database. A snapshot ahead of the stream keeps forcing full replay until you remove it or the stream catches up. Database and decoding errors still reach the caller.
+
+Measure the cost of both saving and reading with `make bench BENCH=snapshot`. For short streams a snapshot can cost more than replay.
 
 ## The table
 

@@ -125,6 +125,12 @@ A step of a saga was measured later, in run [51392812741](https://github.com/chr
 
 Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
 
+## Snapshot
+
+`make bench BENCH=snapshot` runs the [example store](../outlast/examples/snapshot/store.rs) on one connection. The Bench workflow runs it with `job=parts`. It appends 100, 10,000 and 100,000 events to separate streams. The snapshot leaves 50 events to replay in the first stream and 100 in the other two. Each event adds two pages.
+
+After warming both paths it takes 21 samples per stream, alternating which read goes first. `replay` folds the full stream with `events::load`. `restore` includes the snapshot query, the check of the last saved event and the remaining events. Each read must agree on the stream, page count, version and last event id. `save` measures an upsert of the already computed prefix in its own transaction. It excludes computing that prefix. The benchmark prints p50, p95 and p99 in milliseconds. With 21 samples p99 is the slowest sample.
+
 ## Claim plan
 
 `cargo run --release -p outlast-bench --bin claim` measures the claim of the outbox dispatcher on a connection whose plan was made while every message waited, as when all of them wait for a retry, and on one whose plan was made after they became available. It fills an outbox of 10,000, 100,000 and 1,000,000 messages that become available a few seconds later, analyzes it, prepares the claim and runs it six times on each connection, waits until the messages are available, then times 21 claims of 10 messages on each, each rolled back. It compares the claim before #59, which compared with `now()`, and after it, with `(SELECT now())`, under the default `plan_cache_mode` and under `force_generic_plan`.

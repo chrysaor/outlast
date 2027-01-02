@@ -19,7 +19,7 @@ The fault tests stop a process at a named place. They need the `failpoints` feat
 cargo test --manifest-path outlast/Cargo.toml --features failpoints --test outbox_failpoints --test saga_failpoints
 ```
 
-`tests/releases.rs` runs the last release on crates.io, the dev-dependency `outlast-released`, beside the current code. After a release, set its version to that release. The test `the_release_the_tests_run_beside_is_the_last_one` fails when the next release is prepared and that was not done. Because of this dependency `-p outlast` names two packages: use `--manifest-path outlast/Cargo.toml`.
+`tests/releases.rs` runs the last release on crates.io, the dev-dependency `outlast-released`, beside the current code. After a release, set its version to that release. The test `the_release_the_tests_run_beside_is_the_last_one` fails when the next release is prepared and that was not done. Keep `outlast-older` pinned to 0.7.3 to exercise workers from before lease extension. Use `--manifest-path outlast/Cargo.toml` because `-p outlast` names several packages.
 
 ## Rules for code
 

@@ -96,6 +96,14 @@ Each part reads every event and applies its own. It moves past the events of the
 
 A read model is never changed in place. Give the new shape new tables and a new name, such as `pages-of-each-book-v2`, and run its runner next to the old one. It starts at the first event while the old read model serves. When `status` of the new name answers `caught_up`, switch the queries to the new tables, stop the old runner, call `remove` for the old name and drop the old tables.
 
+For a split model, check `status` for every new part under its own
+`Part::name_of`. A missing cursor or an empty poll alone cannot tell you
+that the part has caught up. Another runner may still hold the lease.
+Each part's `lag_events` counts all events after its cursor, so adding
+the lags counts some events several times. Check all parts in one short
+`REPEATABLE READ` transaction for a consistent view. Events committed
+later can still be waiting when you switch. Keep the new runners running.
+
 ## Watch it
 
 Serve these from `status` as metrics: `lag_events` and `lag`, `applied`, `failures`, and whether `failed_event` is set. Alert when `failed_event` stays set and when `lag` grows. `Runner::panics` counts the panics the runner outlived.

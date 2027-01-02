@@ -125,6 +125,49 @@ A step of a saga was measured later, in run [51392812741](https://github.com/chr
 
 Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
 
+## Rebuild a projection
+
+Run `make bench BENCH=rebuild` or select `job=parts` in Bench.
+The [benchmark](src/bin/rebuild.rs) uses a page total per book. Each
+book depends only on its own stream. Keep a model that needs the order
+of events across streams on one runner.
+
+1. Append 16 events to each of 64 books on disposable PostgreSQL.
+   Rebuild from the beginning with one, two and four parts. Each layout
+   has fresh cursors and its own rows keyed by model and book. Each part
+   reads all 1,024 events in pages of 64 and updates only its books, one
+   upsert per event, with `together` enabled. Parts run concurrently.
+2. Append two more events per book. Let part zero process one page, then
+   either release its lease or drop its runner between pages. Its
+   `lag_events` is 64 at handoff. That counts events after the cursor
+   across all streams, including events that another part handles.
+   The other parts have yet to read either page.
+3. Start all parts again under the same names. After an empty poll,
+   check `status` and retry while behind. The recovery timer includes
+   explicit release when requested, any remaining lease wait, and the
+   work until all parts catch up and release their leases. Replay and
+   recovery both exclude the final checks of every book's version and
+   page total, the sum of applied events and zero remaining lag.
+
+Each stop mode runs in both layout orders on fresh databases. The writers
+are idle during replay and recovery. Dropping a runner leaves its lease
+in PostgreSQL. It does not simulate a crash during a write.
+
+One local arm64 run on PostgreSQL 18.7 gave these ranges in milliseconds.
+Replay covers four samples per layout and each handoff covers two.
+
+| Parts | Full replay | Release | Drop |
+| ---: | ---: | ---: | ---: |
+| 1 | 588-802 | 44-83 | 986-1,037 |
+| 2 | 383-499 | 60-73 | 1,015-1,032 |
+| 4 | 358-598 | 43-56 | 1,018-1,027 |
+
+Two parts reduced replay time here. Four read twice as many pages in
+total as two and sometimes took longer. The benchmark uses a one-second
+lease and a 20 ms poll interval. Part of the lease has already elapsed
+when timing starts. More parts cannot shorten the stopped part's lease.
+Measure with your own handler and workload before changing the layout.
+
 ## Snapshot
 
 `make bench BENCH=snapshot` runs the [example store](../outlast/examples/snapshot/store.rs) on one connection. The Bench workflow runs it with `job=parts`. It appends 100, 10,000 and 100,000 events to separate streams. The snapshot leaves 50 events to replay in the first stream and 100 in the other two. Each event adds two pages.

@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- When one or two keys remain in the outbox, a dispatcher checks only the first message of each key, even when it cannot send that message yet.
+- When at most eight keys remain in the outbox, a dispatcher checks only the first message of each key, even when it cannot send that message yet.
 
 ## [1.0.0-rc.2] - 2026-12-26
 

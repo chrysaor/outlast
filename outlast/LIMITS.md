@@ -9,7 +9,7 @@ Each limit is read from the source or shown by a test. [What no test covers](#wh
 The outbox retries a message until it is sent. It has no limit on attempts.
 
 - A dispatcher takes only the oldest message of a key. While that message fails, the later messages of its key wait, and the other keys keep going. `tests/outbox.rs`: `a_failing_message_is_retried_with_growing_delays_and_holds_back_the_rest_of_its_key`.
-- When the visible messages have up to eight keys, the dispatcher checks only the oldest message of each key. With nine or more keys it can still search past a long backlog to find another key. `tests/statements.rs`: `a_dispatcher_skips_the_tail_of_a_blocked_key_among_up_to_eight_keys`.
+- When the visible messages have up to 32 keys, the dispatcher checks only the oldest message of each key. With 33 or more keys it can still search past a long backlog to find another key. `tests/statements.rs`: `a_dispatcher_skips_the_tail_of_a_blocked_key_among_up_to_32_keys`.
 - A message that can never be sent, such as one its receiver always refuses, blocks its key until someone calls `cancel`, which deletes it unless a dispatcher is sending it. outlast never calls it by itself: the application decides who may drop a message, what else finishes its work, and records it. A send that failed before may have reached the receiver.
 - A message whose send panics every time is such a message. Inside `Dispatcher::run` it is retried like one that fails, so it blocks its key and no other.
 - You see it through `outlast::outbox::waiting`, whose age does not go back when the message is retried, and through `outlast::outbox::late`, which lists it with `attempts` and `last_error`.

@@ -8,6 +8,7 @@ It builds on the `outbox`, `inbox` and `deadline` modules, which the `saga` feat
 
 - Each instance is one row of `outlast_saga`, found by the saga's `KIND` and an id that `Saga::id` reads from each message, such as a request id that every message of the saga carries. There is no association table: a reply carries the id of its instance.
 - `deliver` runs one step in your transaction. It records the message id in `outlast_inbox`, locks the row with `SELECT ... FOR UPDATE`, calls `start` or `handle`, runs the effects through `Saga::perform`, stores the commands in `outlast_outbox` under the instance id, sets or cancels the deadline, and writes the new state.
+- A savepoint starts before the inbox insert. A step error rolls back to it. If you drop the future while an effect runs, sqlx queues the rollback before the next statement. Work done outside the supplied connection cannot be undone.
 - `Timeouts` is the `DeadlineHandler` of a saga. A `DeadlineWorker` that runs it delivers each due deadline to its instance as a step, with `Saga::timeout`.
 - An instance has at most one deadline. Its id is stored in the row, so a deadline that the instance replaced, or that fires after the end, does nothing.
 
@@ -21,6 +22,15 @@ It builds on the `outbox`, `inbox` and `deadline` modules, which the `saga` feat
 - A worker takes only the deadlines of the sagas it runs. During a rolling deployment, an old worker leaves the instances and deadlines of a saga it does not know.
 - An instance whose state does not deserialize, such as a state that a newer version wrote, is left untouched. `deliver` returns `Error::UnknownState`, so the caller rolls back and does not acknowledge the message. Its deadline is given back to the other workers with `Leave`, without using an attempt.
 
+## If delivery is interrupted
+
+Roll back your transaction on an error, timeout or cancellation. Keep the
+message unacknowledged and retry with the same id in a new transaction.
+The savepoint keeps part of a step from committing on its own. If the
+reply is lost during release of the savepoint, the whole step may already
+be in your transaction or the transaction may be aborted. A commit of an
+aborted transaction rolls it back.
+
 ## What it decides for you
 
 - A message for an instance that does not exist, which `start` does not start, is recorded as received and dropped, and `deliver` returns `Delivery::NotStarted`. A reply cannot come before the command that asks for it, and that command is stored by the step that starts the instance.
@@ -33,7 +43,7 @@ It builds on the `outbox`, `inbox` and `deadline` modules, which the `saga` feat
 - Commands are sent at least once. Make their receivers idempotent, for example with the `inbox` module.
 - A message whose instance is in an unknown state is not parked. The caller must not acknowledge it, and the message waits in its broker for a newer worker.
 - Nothing deletes an ended instance or an inbox record on its own. `forget_ended` deletes the instances of a saga that ended before an age you choose and the inbox records older than it. Choose an age longer than the longest time an instance runs plus the time in which a message can still be repeated, because a message that starts an instance starts it again once both are gone.
-- `deliver` takes row locks. If your transaction locks rows before it calls `deliver`, and another step of the same instance locks the same rows, the two transactions can deadlock, as with any two row locks. PostgreSQL then aborts one of them.
+- `deliver` takes row locks. If your transaction locks rows before it calls `deliver`, and another step of the same instance locks the same rows, the two transactions can deadlock, as with any two row locks. PostgreSQL reports a deadlock to one caller. Roll its whole transaction back before retrying.
 
 ## Use it
 

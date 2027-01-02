@@ -81,6 +81,8 @@ async fn run_worker(pool: PgPool, shutdown: impl Future<Output = ()>) {
 
 ## Wake a sleeping worker
 
+This API was added after 1.0.0-rc.2. With rc.2, the worker checks for earlier deadlines by polling.
+
 A worker already wakes at the next due time it has seen. When a transaction commits a deadline due sooner, tell the worker to check again. Take `let wake = worker.wake();` before starting `worker.run(...)` in this process and call `wake.wake()` after commit. A wake never interrupts a handler or makes a future deadline due.
 
 Across processes, run [`wake_on_notify`] beside the worker and share one [`Notifier`] among producers. The listener needs a connection of its own for `LISTEN`. Leave connections for the worker and the notifier. Use a shutdown signal for each task.

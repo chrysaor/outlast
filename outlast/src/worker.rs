@@ -4,6 +4,9 @@
 
 use std::time::Duration;
 
+#[cfg(any(feature = "deadline", feature = "outbox"))]
+pub(crate) mod notify;
+
 #[cfg(any(feature = "outbox", feature = "deadline", feature = "projection"))]
 mod run;
 

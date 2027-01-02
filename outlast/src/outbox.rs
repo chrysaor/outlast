@@ -13,7 +13,6 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx::postgres::PgListener;
 use sqlx::types::Json;
 use sqlx::{PgExecutor, PgPool};
 use tokio::time::Instant;
@@ -372,24 +371,7 @@ pub async fn wake_on_notify(
     wake: Wake,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), sqlx::Error> {
-    let mut listener = PgListener::connect_with(pool).await?;
-    listener.listen(CHANNEL).await?;
-    let mut shutdown = pin!(shutdown);
-    loop {
-        let heard = tokio::select! {
-            biased;
-            () = &mut shutdown => return Ok(()),
-            heard = listener.try_recv() => heard,
-        };
-        wake.wake();
-        if heard.is_err() {
-            tokio::select! {
-                biased;
-                () = &mut shutdown => return Ok(()),
-                () = tokio::time::sleep(Duration::from_secs(1)) => {}
-            }
-        }
-    }
+    crate::worker::notify::listen(pool, CHANNEL, &wake.0, shutdown).await
 }
 
 /// Tells the dispatchers that run [`wake_on_notify`], in any process, to
@@ -409,7 +391,7 @@ pub struct Notifier {
 
 impl Notifier {
     /// The least time between two notifies of one notifier.
-    pub const SPACING: Duration = Duration::from_millis(5);
+    pub const SPACING: Duration = crate::worker::notify::SPACING;
 
     /// A notifier that sends on a connection of `pool`.
     ///
@@ -418,19 +400,7 @@ impl Notifier {
     /// Panics when called outside a Tokio runtime, because it spawns its
     /// task there.
     pub fn new(pool: PgPool) -> Notifier {
-        let (asked, mut asks) = tokio::sync::mpsc::channel(1);
-        tokio::spawn(async move {
-            while asks.recv().await.is_some() {
-                if let Err(error) = sqlx::query("SELECT pg_notify($1, '')")
-                    .bind(CHANNEL)
-                    .execute(&pool)
-                    .await
-                {
-                    tracing::warn!(%error, "outbox notify failed, the next poll finds the message");
-                }
-                tokio::time::sleep(Notifier::SPACING).await;
-            }
-        });
+        let asked = crate::worker::notify::sender(pool, CHANNEL);
         Notifier { asked }
     }
 

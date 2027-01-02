@@ -117,7 +117,7 @@ pub(crate) async fn run_until<T, E, F, Fut>(
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Option<T>, E>>,
 {
-    run_paced(poll_interval, shutdown, panics, || {
+    run_paced(poll_interval, shutdown, panics, None, || {
         let stepped = step();
         async move {
             stepped
@@ -129,7 +129,8 @@ pub(crate) async fn run_until<T, E, F, Fut>(
 }
 
 /// Calls `step` until `shutdown` completes, and waits after each step as
-/// long as the step returns, but never longer than `poll_interval`. After an
+/// long as the step returns, but never longer than `poll_interval`. A wake
+/// can shorten a successful step's wait. After an
 /// error, which is logged through `tracing`, or a panic, which is counted in
 /// `panics`, it waits `poll_interval`. A step that has started always
 /// finishes before the loop returns.
@@ -138,6 +139,7 @@ pub(crate) async fn run_paced<E, F, Fut>(
     poll_interval: Duration,
     shutdown: impl Future<Output = ()>,
     panics: &Panics,
+    wake: Option<&tokio::sync::Notify>,
     mut step: F,
 ) where
     E: Display,
@@ -146,19 +148,25 @@ pub(crate) async fn run_paced<E, F, Fut>(
 {
     tokio::pin!(shutdown);
     loop {
-        let wait = match panics.caught(async { step().await }).await {
-            Ok(Ok(wait)) => wait,
+        let (wait, signal) = match panics.caught(async { step().await }).await {
+            Ok(Ok(wait)) => (wait, wake),
             Ok(Err(error)) => {
                 tracing::warn!(%error, "outlast worker step failed");
-                poll_interval
+                (poll_interval, None)
             }
-            Err(_) => poll_interval,
+            Err(_) => (poll_interval, None),
         };
         let pause = wait.min(poll_interval);
         tokio::select! {
             biased;
             () = &mut shutdown => return,
             () = tokio::time::sleep(pause) => {}
+            () = async {
+                match signal {
+                    Some(signal) => signal.notified().await,
+                    None => std::future::pending().await,
+                }
+            }, if !pause.is_zero() => {}
         }
     }
 }
@@ -167,6 +175,41 @@ pub(crate) async fn run_paced<E, F, Fut>(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[cfg(feature = "deadline")]
+    #[tokio::test(start_paused = true)]
+    async fn wakes_coalesce_and_do_not_skip_the_wait_after_an_error() {
+        let wake = tokio::sync::Notify::new();
+        let stop = tokio::sync::Notify::new();
+        let poll = Duration::from_secs(30);
+        let began = tokio::time::Instant::now();
+        let mut calls = Vec::new();
+        run_paced(
+            poll,
+            stop.notified(),
+            &Panics::default(),
+            Some(&wake),
+            || {
+                calls.push(began.elapsed());
+                let result = match calls.len() {
+                    1 => {
+                        wake.notify_one();
+                        wake.notify_one();
+                        Err("unavailable")
+                    }
+                    4 => {
+                        wake.notify_one();
+                        stop.notify_one();
+                        Ok(poll)
+                    }
+                    _ => Ok(poll),
+                };
+                std::future::ready(result)
+            },
+        )
+        .await;
+        assert_eq!(calls, [Duration::ZERO, poll, poll, poll * 2]);
+    }
 
     #[cfg(feature = "deadline")]
     #[tokio::test(start_paused = true)]
@@ -183,6 +226,7 @@ mod tests {
                 let _ = stopped.await;
             },
             &Panics::default(),
+            None,
             move || {
                 let mut seen = seen.lock().unwrap();
                 seen.push(began.elapsed());

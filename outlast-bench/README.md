@@ -153,14 +153,14 @@ Each stop mode runs in both layout orders on fresh databases. The writers
 are idle during replay and recovery. Dropping a runner leaves its lease
 in PostgreSQL. It does not simulate a crash during a write.
 
-One local arm64 run on PostgreSQL 18.7 gave these ranges in milliseconds.
+One local arm64 run on PostgreSQL 18.7 gave these medians and ranges in milliseconds.
 Replay covers four samples per layout and each handoff covers two.
 
 | Parts | Full replay | Release | Drop |
 | ---: | ---: | ---: | ---: |
-| 1 | 588-802 | 44-83 | 986-1,037 |
-| 2 | 383-499 | 60-73 | 1,015-1,032 |
-| 4 | 358-598 | 43-56 | 1,018-1,027 |
+| 1 | 687 (588-802) | 63 (44-83) | 1,012 (986-1,037) |
+| 2 | 457 (383-499) | 67 (60-73) | 1,023 (1,015-1,032) |
+| 4 | 471 (358-598) | 50 (43-56) | 1,023 (1,018-1,027) |
 
 Two parts reduced replay time here. Four read twice as many pages in
 total as two and sometimes took longer. The benchmark uses a one-second

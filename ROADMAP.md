@@ -179,7 +179,9 @@ The order below is the order of experiments as of 2027-01-02. None is a release 
 | P2 | How much does a long stream cost to load? | Compare full replay with a caller's snapshot and the tail from `read_stream`. Check the same state and version after concurrent appends and a stale snapshot. Count the cost of writing snapshots too. |
 | P3 | Can an operator find and recover stalled work? | Run the [recovery drill](outlast/examples/recovery/README.md) with the existing outbox, deadline and projection queries. Check the recorded gaps against real incidents before adding an API. |
 | P4 | Do frequent batch appends justify a database function? | Revisit [issue 56](https://github.com/chrysaor/outlast/issues/56) with a real workload. Compare one and ten events against SQL and KurrentDB at several network delays. Keep the default free of functions. |
-| P5 | What does it cost to change the number of projection parts? | Measure [replay time, lag and recovery after a runner stops](outlast-bench/README.md#rebuild-a-projection) with [the existing parts](outlast/docs/projection.md#split-a-projection-into-parts). Keep models that need order across streams on one runner. |
+| P5 | What does it cost to change the number of projection parts? | Measure replay time, lag and recovery after a runner stops with [the existing parts](outlast/docs/projection.md#split-a-projection-into-parts). Keep models that need order across streams on one runner. |
+
+The [P5 rebuild benchmark](outlast-bench/README.md#rebuild-a-projection) compares one, two and four parts. Check every new cursor before switching readers.
 
 ## After 1.0
 

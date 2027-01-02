@@ -1725,3 +1725,35 @@ async fn a_dispatcher_extends_its_sends_together_skipping_locked_and_reclaimed_r
     within("shutdown", running.ran).await.unwrap();
     assert_eq!(left_in_outbox(&pool).await, 1);
 }
+
+#[tokio::test]
+async fn a_locked_head_never_exposes_its_successor_when_the_number_of_keys_changes() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let head = publish(&pool, "z", "note", "z1").await.unwrap();
+    publish(&pool, "z", "note", "z2").await.unwrap();
+    let other = publish(&pool, "a", "note", "a1").await.unwrap();
+    make_available(&pool).await;
+    let wire = Wire::new("wire");
+    let dispatcher = Dispatcher::new(pool.clone(), wire.clone(), config(Duration::from_secs(60)));
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM outlast_outbox WHERE message_id = $1 FOR UPDATE")
+        .bind(head)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    within("the dispatcher to skip the locked head", async {
+        assert_eq!(dispatcher.run_once().await.unwrap(), Some(Outcome::Delivered(other)));
+        assert_eq!(dispatcher.run_once().await.unwrap(), None);
+        publish(&pool, "a", "unknown", "a2").await.unwrap();
+        let middle = publish(&pool, "m", "note", "m1").await.unwrap();
+        sqlx::query("UPDATE outlast_outbox SET available_at = now() - interval '1 minute' WHERE message_id = $1")
+            .bind(middle).execute(&pool).await.unwrap();
+        assert_eq!(dispatcher.run_once().await.unwrap(), Some(Outcome::Delivered(middle)));
+        assert_eq!(dispatcher.run_once().await.unwrap(), None);
+    }).await;
+    tx.rollback().await.unwrap();
+    drain(&dispatcher).await;
+    assert_eq!(wire.payloads(), vec!["a1", "m1", "z1", "z2"]);
+    assert_eq!(left_in_outbox(&pool).await, 1);
+}

@@ -1,5 +1,5 @@
 STEPS ?=
-BENCH ?= outlast-bench compare deadlines parts rebuild claim
+BENCH ?= outlast-bench compare deadlines parts rebuild claim restart
 CHECK_STEPS := fmt clippy test doctest doc deny semver weight english actionlint gitleaks msrv adoption
 
 .DEFAULT_GOAL := help

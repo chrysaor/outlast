@@ -11,6 +11,7 @@ use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
+mod delay;
 #[path = "../../src/shared.rs"]
 mod shared;
 
@@ -247,6 +248,9 @@ async fn kurrentdb() -> (ContainerAsync<GenericImage>, Client) {
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("delay") {
+        return delay::compare().await;
+    }
     println!(
         "{WORKERS} workers x {EACH} appends each over {STREAMS_OF_EACH} streams each; latency in ms per append, or per page of {PAGE} for read_all"
     );

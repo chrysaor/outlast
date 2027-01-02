@@ -149,6 +149,70 @@ Median time of a claim, PostgreSQL 18.7 on an Apple M-series laptop, 2026-12-19:
 
 Under the default `auto` the plan of the claim reached the messages through the primary key before and after #59. A database or role that sets `plan_cache_mode = force_generic_plan`, which some teams set to avoid planning each statement, kept before #59 a plan made while every message waited that read the whole outbox for each claim, and the time grew with the outbox. After #59 every case uses the primary key.
 
+## Batch appends at different delays
+
+Run the `append-delay` job of Bench or use an x86-64 machine with Docker.
+
+```sh
+cargo test --release --locked --manifest-path outlast-bench/kurrent/Cargo.toml
+cargo run --release --locked --manifest-path outlast-bench/kurrent/Cargo.toml -- delay
+```
+
+Eight workers each keep ten orders. Each worker warms every order once,
+then makes 100 appends of one or ten order lines, rotating through its orders.
+Each line has a SKU, quantity, price and line number. This is a synthetic
+workload with no contention on an order. No production traffic was sampled.
+
+| Path | Work per measured append |
+| --- | --- |
+| outlast | Begin, `events::append` at the expected version, commit. A batch also sends a savepoint and its release around the insert. |
+| function | Begin, call [bench_append](kurrent/src/append.sql), commit. Its exception block rolls back the insert on a unique violation. |
+| sql | Begin, insert at supplied versions into the same indexed table, commit. Skips the head read and relies on constraints to reject duplicates. |
+| kurrentdb | One append with the expected revision using the published Rust client. |
+
+A loopback TCP proxy queues response bytes for 0, 2 or 5 ms on both
+protocols. Those are requested delays. Scheduling, transport and server
+time add to them. The second pass reverses both delay and system order.
+Every PostgreSQL path starts with an empty event table and uses the same
+pool with checkout pings disabled. KurrentDB uses fresh streams on the
+same server. The run checks returned revisions on KurrentDB and row counts
+and line numbers against versions on PostgreSQL.
+
+Read the rate as appends per second across workers. Latencies in ms run from
+the start of the write after building the events through acknowledgement
+or commit. Compare the two passes separately. The warmup and final checks
+are outside the timings.
+
+The function lives only in the disposable benchmark database. It handles
+the expected-version success path and returns zero for conflicts. It does
+not classify repeated IDs, implement retry policy or support every
+`Expected` mode. The rollback test exercises a duplicate inside one batch,
+a stale version and caller rollback. Production use would also need the
+concurrent append suite and a deployment plan from [issue 56](https://github.com/chrysaor/outlast/issues/56).
+
+The [x86-64 run](https://github.com/chrysaor/outlast/actions/runs/53291972014)
+gave these p50 times in ms. Each pair is the forward and reverse pass.
+
+| Events | Added delay | outlast | function | sql | kurrentdb |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 ms | 2.30 / 2.35 | 2.77 / 2.09 | 1.79 / 1.67 | 2.84 / 1.73 |
+| 1 | 2 ms | 14.58 / 14.03 | 14.08 / 14.27 | 14.00 / 14.47 | 8.32 / 8.34 |
+| 1 | 5 ms | 26.16 / 26.29 | 25.94 / 26.20 | 26.74 / 26.86 | 14.76 / 14.45 |
+| 10 | 0 ms | 3.60 / 3.15 | 3.16 / 3.31 | 1.99 / 2.12 | 3.26 / 2.07 |
+| 10 | 2 ms | 21.46 / 21.27 | 14.87 / 15.00 | 14.13 / 14.48 | 9.98 / 8.94 |
+| 10 | 5 ms | 39.11 / 39.06 | 26.80 / 26.58 | 26.36 / 26.09 | 16.24 / 15.62 |
+
+At 5 ms the function raised ten-event throughput from 186 to 282 and
+from 177 to 278 appends/s. KurrentDB reached 391 and 432. The two saved
+round trips matter for distant batches. One event already takes one
+append statement. With no added delay even the batch p50 changed direction
+between passes. Tail latency varied too. At 2 ms the batch p99 went from
+44 to 65 ms in one pass and from 186 to 155 ms in the other.
+
+Keep the default free of functions. Before offering an opt-in path, measure
+a user's batch frequency, network latency and conflicts and check whether
+the gain justifies a separate migration and a second implementation.
+
 ## KurrentDB
 
 `outlast-bench/kurrent` compares the event store of outlast with [KurrentDB](https://www.kurrent.io/) (EventStoreDB), the best player for event stores. It is a crate of its own, outside the workspace, so that the gRPC client of KurrentDB and what it pulls in stay out of the dependencies of the workspace and of `cargo deny`:

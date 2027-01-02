@@ -48,6 +48,7 @@ enum Tally {
 enum Note {
     Open(String),
     Add(String, i64),
+    AddKeepingDeadline(String, i64),
 }
 
 #[derive(Clone)]
@@ -81,7 +82,7 @@ impl Saga for Counter {
     type Effect = String;
 
     fn id(&self, message: &Note) -> String {
-        let (Note::Open(id) | Note::Add(id, _)) = message;
+        let (Note::Open(id) | Note::Add(id, _) | Note::AddKeepingDeadline(id, _)) = message;
         id.clone()
     }
 
@@ -99,6 +100,11 @@ impl Saga for Counter {
 
     fn handle(&self, state: Tally, message: &Note) -> Step<Tally, String> {
         match (state, message) {
+            (Tally::Counting { total }, Note::AddKeepingDeadline(_, n)) => {
+                Step::to(Tally::Counting { total: total + n })
+                    .effect(format!("add {n}"))
+                    .send("tally-added", n)
+            }
             (Tally::Counting { total }, Note::Add(_, n)) => {
                 Step::to(Tally::Counting { total: total + n })
                     .effect(format!("add {n}"))
@@ -313,25 +319,40 @@ async fn a_caught_panic_rolls_back_only_the_step_at_every_fail_point() {
 
     let db = database().await;
     let pool = db.pool().await;
-    for point in ALL {
-        forget_everything(&pool).await;
-        let first = Counter::new("first");
-        let open = Note::Open("t1".into());
-        assert_eq!(
-            send(&pool, &first, Uuid::new_v4(), &open).await,
-            Delivery::Started
-        );
-        let before = written(&pool, "t1").await;
-        let mut tx = pool.begin().await.unwrap();
-        let message = Note::Add("t1".into(), 3);
-        let id = Uuid::new_v4();
-        let dying = Counter::dying_at(point);
-        let result = AssertUnwindSafe(deliver(&mut tx, &dying, id, &message))
-            .catch_unwind()
-            .await;
-        assert!(result.is_err(), "{point}");
-        tx.commit().await.unwrap();
-        assert_eq!(written(&pool, "t1").await, before, "{point}");
-        assert_eq!(send(&pool, &first, id, &message).await, Delivery::Handled);
+    for message in [
+        Note::Add("t1".into(), 3),
+        Note::AddKeepingDeadline("t1".into(), 3),
+    ] {
+        for point in ALL {
+            forget_everything(&pool).await;
+            let first = Counter::new("first");
+            let open = Note::Open("t1".into());
+            assert_eq!(
+                send(&pool, &first, Uuid::new_v4(), &open).await,
+                Delivery::Started
+            );
+            let before = written(&pool, "t1").await;
+            let mut tx = pool.begin().await.unwrap();
+
+            let id = Uuid::new_v4();
+            let dying = Counter::dying_at(point);
+            let result = AssertUnwindSafe(deliver(&mut tx, &dying, id, &message))
+                .catch_unwind()
+                .await;
+            assert!(result.is_err(), "{point}");
+            tx.commit().await.unwrap();
+            assert_eq!(written(&pool, "t1").await, before, "{point}");
+            assert_eq!(send(&pool, &first, id, &message).await, Delivery::Handled);
+            assert_eq!(send(&pool, &first, id, &message).await, Delivery::Duplicate);
+            let after = written(&pool, "t1").await;
+            assert_eq!(
+                after.saga,
+                Some((serde_json::json!({"Counting":{"total":3}}), 2, false))
+            );
+            assert_eq!(after.commands, ["tally-opened", "tally-added"]);
+            assert_eq!(after.effects.len(), 2);
+            assert_eq!(after.received, 2);
+            assert_eq!(after.deadlines, 1);
+        }
     }
 }

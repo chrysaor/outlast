@@ -312,6 +312,29 @@ pub async fn deliver<S: Saga>(
     result
 }
 
+/// Runs the same step as [`deliver`] and returns the still open transaction
+/// with the result. Commit it yourself, or roll it back.
+///
+/// Use this when the whole transaction can be retried. Giving up ownership
+/// saves the savepoint and its release. An error or a dropped future rolls
+/// back the supplied transaction, including any earlier writes in it.
+/// For a nested transaction this rolls back only that nested scope.
+/// As with [`deliver`], effects outside this connection cannot be undone.
+pub async fn deliver_owned<'c, S: Saga>(
+    mut tx: PgTransaction<'c>,
+    saga: &S,
+    message_id: Uuid,
+    message: &S::Message,
+) -> Result<(PgTransaction<'c>, Delivery), Error> {
+    match deliver_step(&mut tx, saga, message_id, message).await {
+        Ok(delivery) => Ok((tx, delivery)),
+        Err(error) => {
+            tx.rollback().await?;
+            Err(error)
+        }
+    }
+}
+
 async fn deliver_step<S: Saga>(
     conn: &mut PgConnection,
     saga: &S,
@@ -535,17 +558,46 @@ async fn apply<S: Saga>(
             .map_err(Error::Effect)?;
     }
     failpoint!(saga, AFTER_EFFECTS);
-    for (kind, payload) in step.commands {
-        let payload = payload.map_err(Error::Serialize)?;
-        crate::outbox::publish(&mut *conn, id, &kind, &payload).await?;
-    }
-    failpoint!(saga, AFTER_COMMANDS);
     let pending = current.filter(|deadline| Some(*deadline) != firing);
     let change = if step.ends {
         DeadlineChange::Clear
     } else {
         step.deadline
     };
+    let mut commands = step.commands;
+    let last = if change == DeadlineChange::Keep {
+        commands.pop()
+    } else {
+        None
+    };
+    for (kind, payload) in commands {
+        let payload = payload.map_err(Error::Serialize)?;
+        crate::outbox::publish(&mut *conn, id, &kind, &payload).await?;
+    }
+    if let Some((kind, payload)) = last {
+        sqlx::query(
+            "WITH key_lock AS (SELECT pg_advisory_xact_lock(hashtextextended('outlast_outbox:' || $2, 0))), \
+             command AS ( \
+                 INSERT INTO outlast_outbox (message_id, key, kind, payload) \
+                 SELECT $5, $2, $6, $7 FROM key_lock RETURNING 1) \
+             UPDATE outlast_saga \
+             SET state = $3, version = version + 1, deadline_id = $4, updated_at = now() \
+             FROM command WHERE kind = $1 AND id = $2",
+        )
+        .bind(S::KIND)
+        .bind(id)
+        .bind(Json(state))
+        .bind(pending.map(|deadline| deadline.0))
+        .bind(Uuid::new_v4())
+        .bind(kind)
+        .bind(Json(payload.map_err(Error::Serialize)?))
+        .execute(conn)
+        .await?;
+        failpoint!(saga, AFTER_COMMANDS);
+        failpoint!(saga, AFTER_STEP);
+        return Ok(());
+    }
+    failpoint!(saga, AFTER_COMMANDS);
     if let (Some(pending), true) = (pending, change != DeadlineChange::Keep) {
         crate::deadline::cancel(&mut *conn, pending).await?;
     }

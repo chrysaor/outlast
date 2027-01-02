@@ -201,7 +201,7 @@ impl Saga for Order {
     }
 }
 
-async fn saga_run(pool: &PgPool) -> Measured {
+async fn saga_run(pool: &PgPool, owned: bool) -> Measured {
     for w in 0..WORKERS {
         for s in 0..STREAMS_OF_EACH {
             let mut tx = pool.begin().await.unwrap();
@@ -220,9 +220,13 @@ async fn saga_run(pool: &PgPool) -> Measured {
                 let order = format!("{w}-{}", i % STREAMS_OF_EACH);
                 let began = micros();
                 let mut tx = pool.begin().await.unwrap();
-                let handled = saga::deliver(&mut tx, &Order, Uuid::new_v4(), &order)
-                    .await
-                    .unwrap();
+                let id = Uuid::new_v4();
+                let (tx, handled) = if owned {
+                    saga::deliver_owned(tx, &Order, id, &order).await.unwrap()
+                } else {
+                    let handled = saga::deliver(&mut tx, &Order, id, &order).await.unwrap();
+                    (tx, handled)
+                };
                 tx.commit().await.unwrap();
                 latencies.push(micros() - began);
                 assert_eq!(handled, Delivery::Handled);
@@ -560,7 +564,9 @@ async fn main() {
         print("inbox", "hand-sql", "msg", &inbox_hand(&pool).await);
     }
     if runs("saga") {
-        print("saga", "outlast", "step", &saga_run(&pool).await);
+        let owned = std::env::var_os("SAGA_OWNED").is_some();
+        let system = if owned { "outlast-owned" } else { "outlast" };
+        print("saga", system, "step", &saga_run(&pool, owned).await);
         print("saga", "hand-sql", "step", &saga_hand(&pool).await);
     }
     if !runs("events") {

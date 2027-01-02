@@ -6,7 +6,7 @@ use outlast::inbox;
 use outlast::outbox::{self, BoxError, Dispatcher, DispatcherConfig, Message, Transport};
 use outlast::projection::{self, Projection};
 use outlast::relay::{self, Relay, Undelivered};
-use outlast::saga::{Delivery, Saga, Step, deliver, forget_ended};
+use outlast::saga::{Delivery, Saga, Step, deliver, deliver_owned, forget_ended};
 use outlast_testkit::{Postgres, within};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
@@ -152,6 +152,7 @@ struct Open;
 enum Signal {
     Start,
     Command,
+    Pair,
     Remind,
     Rest,
     End,
@@ -177,6 +178,7 @@ impl Saga for Trip {
         match message {
             Signal::Start => Step::to(state),
             Signal::Command => Step::to(state).send("reserve", &1),
+            Signal::Pair => Step::to(state).send("first", &2).send("last", &3),
             Signal::Remind => Step::to(state).deadline(Duration::from_secs(60)),
             Signal::Rest => Step::to(state).clear_deadline(),
             Signal::End => Step::end(state),
@@ -202,7 +204,8 @@ async fn a_step_of_a_saga_uses_a_savepoint_and_forget_ended_is_one_statement() {
         (repeated, Signal::Start, Delivery::Started, 3),
         (repeated, Signal::Start, Delivery::Duplicate, 1),
         (Uuid::new_v4(), Signal::Start, Delivery::Handled, 2),
-        (Uuid::new_v4(), Signal::Command, Delivery::Handled, 3),
+        (Uuid::new_v4(), Signal::Command, Delivery::Handled, 2),
+        (Uuid::new_v4(), Signal::Pair, Delivery::Handled, 3),
         (Uuid::new_v4(), Signal::Remind, Delivery::Handled, 3),
         (Uuid::new_v4(), Signal::Remind, Delivery::Handled, 4),
         (Uuid::new_v4(), Signal::Rest, Delivery::Handled, 3),
@@ -217,6 +220,23 @@ async fn a_step_of_a_saga_uses_a_savepoint_and_forget_ended_is_one_statement() {
             "step {at}"
         );
     }
+    let (result, sent) = sent_by(&pool, deliver_owned(tx, &Trip, repeated, &Signal::Start)).await;
+    let (mut tx, delivery) = result.unwrap();
+    assert_eq!((delivery, sent), (Delivery::Duplicate, 1));
+    let commands: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT kind, payload::int FROM outlast_outbox WHERE key = 'lisbon' ORDER BY id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        commands,
+        [
+            ("reserve".to_owned(), 1),
+            ("first".to_owned(), 2),
+            ("last".to_owned(), 3)
+        ]
+    );
     let (_, forget) = sent_by(
         &pool,
         forget_ended::<Trip>(&mut tx, Duration::from_secs(60), 10),
@@ -224,6 +244,57 @@ async fn a_step_of_a_saga_uses_a_savepoint_and_forget_ended_is_one_statement() {
     .await;
     assert_eq!(forget, 1);
     tx.commit().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saga_command_waits_for_a_publisher_before_taking_its_position() {
+    let (_db, pool) = counting().await;
+    let mut publisher = pool.begin().await.unwrap();
+    outbox::publish(&mut *publisher, "lisbon", "one", &1)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        deliver(&mut tx, &Trip, Uuid::new_v4(), &Signal::Start)
+            .await
+            .unwrap(),
+        Delivery::Started
+    );
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let worker = tokio::spawn(async move {
+        let result = deliver(&mut tx, &Trip, Uuid::new_v4(), &Signal::Command)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        result
+    });
+    outlast_testkit::eventually("the command waits for the publisher", || async {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT 1 FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted",
+        )
+        .bind(pid)
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    outbox::publish(&mut *publisher, "lisbon", "two", &2)
+        .await
+        .unwrap();
+    publisher.commit().await.unwrap();
+    assert_eq!(
+        within("the step commits", worker).await.unwrap(),
+        Delivery::Handled
+    );
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM outlast_outbox WHERE key = 'lisbon' ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kinds, ["one", "two", "reserve"]);
 }
 
 async fn idles_on<F: Future<Output = ()>>(

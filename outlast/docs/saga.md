@@ -8,7 +8,7 @@ It builds on the `outbox`, `inbox` and `deadline` modules, which the `saga` feat
 
 - Each instance is one row of `outlast_saga`, found by the saga's `KIND` and an id that `Saga::id` reads from each message, such as a request id that every message of the saga carries. There is no association table: a reply carries the id of its instance.
 - `deliver` runs one step in your transaction. It records the message id in `outlast_inbox`, locks the row with `SELECT ... FOR UPDATE`, calls `start` or `handle`, runs the effects through `Saga::perform`, stores the commands in `outlast_outbox` under the instance id, sets or cancels the deadline, and writes the new state.
-- A savepoint starts before the inbox insert. A step error rolls back to it. If you drop the future while an effect runs, sqlx queues the rollback before the next statement. Work done outside the supplied connection cannot be undone.
+- With `deliver`, a savepoint starts before the inbox insert. A step error rolls back to it. If you drop the future while an effect runs, sqlx queues the rollback before the next statement. Work done outside the supplied connection cannot be undone.
 - `Timeouts` is the `DeadlineHandler` of a saga. A `DeadlineWorker` that runs it delivers each due deadline to its instance as a step, with `Saga::timeout`.
 - An instance has at most one deadline. Its id is stored in the row, so a deadline that the instance replaced, or that fires after the end, does nothing.
 
@@ -24,12 +24,24 @@ It builds on the `outbox`, `inbox` and `deadline` modules, which the `saga` feat
 
 ## If delivery is interrupted
 
-Roll back your transaction on an error, timeout or cancellation. Keep the
+If you can retry all the work in the transaction, pass it by value to
+[`deliver_owned`]. It runs the same step without an extra savepoint. On
+success you get back `(tx, delivery)`. You still choose whether to commit.
+On error or cancellation the whole supplied transaction rolls back,
+including earlier writes. For a nested transaction the outer scope stays
+with its caller. See the [trip example](https://github.com/chrysaor/outlast/blob/main/outlast/examples/trip.rs).
+
+With [`deliver`], roll back your transaction on an error, timeout or cancellation. Keep the
 message unacknowledged and retry with the same id in a new transaction.
 The savepoint keeps part of a step from committing on its own. If the
 reply is lost during release of the savepoint, the whole step may already
 be in your transaction or the transaction may be aborted. A commit of an
 aborted transaction rolls it back.
+
+With either call, acknowledge the message only after commit. If the
+commit result is lost, retry with the same message id. Make any work
+outside the step safe to repeat too. A duplicate skips the step but
+does not undo earlier writes by the caller.
 
 ## What it decides for you
 
@@ -169,7 +181,7 @@ With the feature `failpoints` a step stops where a test tells it to, so the test
 | --- | --- |
 | `saga-before-step` | The instance is locked and the step is decided, and nothing of it is written yet. |
 | `saga-after-effects` | `perform` ran every effect of the step. |
-| `saga-after-commands` | The commands of the step are in the outbox. |
+| `saga-after-commands` | The commands of the step are in the outbox. When the last command shares the state update, the state is already written too. |
 | `saga-after-step` | The deadline and the state are written, and the caller has not committed yet. |
 
 ## The table

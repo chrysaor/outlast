@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use outlast::outbox::{self, BoxError, Dispatcher, DispatcherConfig, Message, Transport};
@@ -17,13 +19,71 @@ const WALLET: &str = "CREATE TABLE wallet (id text PRIMARY KEY, balance bigint N
 const WORKERS: usize = 2;
 const EACH_TAKES: usize = 16;
 
-impl Transport for Record {
+fn key(load: &str, producer: usize, n: usize) -> String {
+    let index = n * 8 + producer;
+    match load {
+        "uniform" => format!("k{}", (n + producer * 8) % 64),
+        "hot" if !index.is_multiple_of(5) => "hot".to_owned(),
+        "hot" => format!("k{}", index / 5 % 63),
+        _ => format!("k{producer}-{n}"),
+    }
+}
+
+#[derive(Default)]
+struct Deliveries {
+    counts: HashMap<String, i64>,
+    violations: usize,
+    hot: Vec<u64>,
+    other: Vec<u64>,
+}
+
+impl Deliveries {
+    fn push(&mut self, key: &str, sequence: i64, latency: u64) {
+        let count = self.counts.entry(key.to_owned()).or_default();
+        *count += 1;
+        self.violations += usize::from(sequence != *count);
+        if key == "hot" {
+            self.hot.push(latency);
+        } else {
+            self.other.push(latency);
+        }
+    }
+
+    fn valid(&self, expected: &HashMap<String, i64>) -> bool {
+        self.violations == 0 && &self.counts == expected
+    }
+}
+
+#[derive(Clone)]
+struct Receiver {
+    record: Record,
+    deliveries: Option<Arc<Mutex<Deliveries>>>,
+}
+
+impl Receiver {
+    fn receive(&self, payload: &serde_json::Value) {
+        let sent = payload["t"].as_u64().unwrap();
+        if let Some(log) = &self.deliveries {
+            let latency = micros().saturating_sub(sent);
+            log.lock().unwrap().push(
+                payload["key"].as_str().unwrap(),
+                payload["seq"].as_i64().unwrap(),
+                latency,
+            );
+            self.record.handled_at(0, i64::try_from(latency).unwrap());
+        } else {
+            self.record.handled(sent);
+        }
+    }
+}
+
+impl Transport for Receiver {
     fn kinds(&self) -> Vec<String> {
         vec!["bench".to_owned()]
     }
 
     async fn send(&self, message: &Message) -> Result<(), BoxError> {
-        self.handled(message.payload["t"].as_u64().unwrap());
+        self.receive(&message.payload);
         Ok(())
     }
 }
@@ -36,6 +96,7 @@ enum System {
     OutlastPoll50,
     OutlastNotify,
     Pgmq,
+    PgmqFifo,
 }
 
 impl System {
@@ -47,6 +108,7 @@ impl System {
             System::OutlastPoll50 => "outlast-poll-50",
             System::OutlastNotify => "outlast-notify",
             System::Pgmq => "pgmq",
+            System::PgmqFifo => "pgmq-fifo",
         }
     }
 
@@ -87,10 +149,11 @@ where
     for p in 0..load.producers {
         let pool = db.pool().await;
         let enqueue = enqueue.clone();
+        let name = load.name;
         let (each, pause) = (load.each, load.pause);
         producers.push(tokio::spawn(async move {
             for n in 0..each {
-                enqueue(pool.clone(), format!("k{p}-{n}")).await;
+                enqueue(pool.clone(), key(name, p, n)).await;
                 if !pause.is_zero() {
                     tokio::time::sleep(pause).await;
                 }
@@ -119,7 +182,7 @@ fn outlast_worker(
     system: System,
     db_pool: PgPool,
     listening: PgPool,
-    record: Record,
+    record: Receiver,
     stop: Stop,
     tasks: &mut Vec<tokio::task::JoinHandle<()>>,
 ) {
@@ -148,14 +211,23 @@ fn outlast_worker(
     }));
 }
 
-fn pgmq_worker(pool: PgPool, record: Record, stop: Stop) -> tokio::task::JoinHandle<()> {
+fn pgmq_worker(
+    pool: PgPool,
+    record: Receiver,
+    stop: Stop,
+    system: System,
+) -> tokio::task::JoinHandle<()> {
+    let query = match system {
+        System::PgmqFifo => {
+            "SELECT msg_id, message FROM pgmq.read_grouped_head_with_poll('bench', 30, $1, 1, 100)"
+        }
+        _ => "SELECT msg_id, message FROM pgmq.read_with_poll('bench', 30, $1, 1, 100)",
+    };
     tokio::spawn(async move {
         loop {
-            let reading = sqlx::query_as::<_, (i64, serde_json::Value)>(
-                "SELECT msg_id, message FROM pgmq.read_with_poll('bench', 30, $1, 1, 100)",
-            )
-            .bind(i32::try_from(EACH_TAKES).unwrap())
-            .fetch_all(&pool);
+            let reading = sqlx::query_as::<_, (i64, serde_json::Value)>(query)
+                .bind(i32::try_from(EACH_TAKES).unwrap())
+                .fetch_all(&pool);
             let read = tokio::select! {
                 () = stop.clone().stopped() => break,
                 read = reading => read.unwrap(),
@@ -165,7 +237,7 @@ fn pgmq_worker(pool: PgPool, record: Record, stop: Stop) -> tokio::task::JoinHan
             }
             let ids: Vec<i64> = read.iter().map(|(id, _)| *id).collect();
             for (_, message) in &read {
-                record.handled(message["t"].as_u64().unwrap());
+                record.receive(message);
             }
             sqlx::query("SELECT pgmq.delete('bench', $1)")
                 .bind(&ids)
@@ -179,7 +251,7 @@ fn pgmq_worker(pool: PgPool, record: Record, stop: Stop) -> tokio::task::JoinHan
 
 async fn run(system: System, load: &Load) -> Outcome {
     let migrations: Vec<&'static str> = match system {
-        System::Pgmq => vec![WALLET, PGMQ, "SELECT pgmq.create('bench')"],
+        System::Pgmq | System::PgmqFifo => vec![WALLET, PGMQ, "SELECT pgmq.create('bench')"],
         _ => outbox::MIGRATIONS
             .iter()
             .map(|migration| migration.sql)
@@ -194,6 +266,11 @@ async fn run(system: System, load: &Load) -> Outcome {
     }
     let expected = load.producers * load.each;
     let record = Record::new(expected);
+    let ordered = matches!(load.name, "uniform" | "hot");
+    let receiver = Receiver {
+        record: record.clone(),
+        deliveries: ordered.then(Default::default),
+    };
     let finished = record.done.notified();
     tokio::pin!(finished);
     finished.as_mut().enable();
@@ -205,12 +282,14 @@ async fn run(system: System, load: &Load) -> Outcome {
     for _ in 0..WORKERS {
         let pool = db.pool().await;
         match system {
-            System::Pgmq => tasks.push(pgmq_worker(pool, record.clone(), stop.clone())),
+            System::Pgmq | System::PgmqFifo => {
+                tasks.push(pgmq_worker(pool, receiver.clone(), stop.clone(), system))
+            }
             _ => outlast_worker(
                 system,
                 pool,
                 db.pool().await,
-                record.clone(),
+                receiver.clone(),
                 stop.clone(),
                 &mut tasks,
             ),
@@ -219,43 +298,58 @@ async fn run(system: System, load: &Load) -> Outcome {
     let notifier = (system == System::OutlastNotify).then_some(db.pool().await);
     let notifier = notifier.map(outbox::Notifier::new);
 
-    let published = match system {
-        System::Pgmq => {
-            produce(load, &db, |pool: PgPool, key: String| async move {
-                let mut tx = pool.begin().await.unwrap();
+    let started = Instant::now();
+    let published = produce(load, &db, move |pool: PgPool, key: String| {
+        let notifier = notifier.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let payload = if ordered {
+                let sequence: i64 = sqlx::query_scalar(
+                    "INSERT INTO wallet (id, balance) VALUES ($1, 1) \
+                     ON CONFLICT (id) DO UPDATE SET balance = wallet.balance + 1 RETURNING balance",
+                )
+                .bind(&key)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                serde_json::json!({ "key": key, "seq": sequence, "t": micros() })
+            } else {
                 credit(&mut tx, &key).await;
-                sqlx::query("SELECT pgmq.send('bench', $1)")
-                    .bind(serde_json::json!({ "key": key, "t": micros() }))
-                    .execute(&mut *tx)
-                    .await
-                    .unwrap();
-                tx.commit().await.unwrap();
-            })
-            .await
-        }
-        _ => {
-            produce(load, &db, move |pool: PgPool, key: String| {
-                let notifier = notifier.clone();
-                async move {
-                    let mut tx = pool.begin().await.unwrap();
-                    credit(&mut tx, &key).await;
-                    outbox::publish(
-                        &mut *tx,
-                        &key,
-                        "bench",
-                        &serde_json::json!({ "t": micros() }),
-                    )
-                    .await
-                    .unwrap();
-                    tx.commit().await.unwrap();
-                    if let Some(notifier) = &notifier {
-                        notifier.notify();
-                    }
+                if system == System::Pgmq {
+                    serde_json::json!({ "key": key, "t": micros() })
+                } else {
+                    serde_json::json!({ "t": micros() })
                 }
-            })
-            .await
+            };
+            match system {
+                System::Pgmq => {
+                    sqlx::query("SELECT pgmq.send('bench', $1)")
+                        .bind(payload)
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                }
+                System::PgmqFifo => {
+                    sqlx::query("SELECT pgmq.send('bench', $1, $2::jsonb)")
+                        .bind(payload)
+                        .bind(serde_json::json!({"x-pgmq-group": key}))
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                }
+                _ => {
+                    outbox::publish(&mut *tx, &key, "bench", &payload)
+                        .await
+                        .unwrap();
+                }
+            }
+            tx.commit().await.unwrap();
+            if let Some(notifier) = &notifier {
+                notifier.notify();
+            }
         }
-    };
+    })
+    .await;
     if expected == 0 {
         tokio::time::sleep(IDLE).await;
     } else {
@@ -263,6 +357,7 @@ async fn run(system: System, load: &Load) -> Outcome {
             .await
             .expect("every message is handled");
     }
+    let elapsed = started.elapsed();
     stopper.send(true).unwrap();
     for task in tasks {
         tokio::time::timeout(Duration::from_secs(10), task)
@@ -281,6 +376,38 @@ async fn run(system: System, load: &Load) -> Outcome {
     sorted.sort_unstable();
     if sorted.is_empty() {
         sorted.push(0);
+    }
+    if let Some(log) = &receiver.deliveries {
+        let mut log = log.lock().unwrap();
+        let mut counts = HashMap::new();
+        for producer in 0..load.producers {
+            for n in 0..load.each {
+                *counts.entry(key(load.name, producer, n)).or_default() += 1;
+            }
+        }
+        assert!(
+            log.valid(&counts),
+            "expected {expected}, got {}, sequence violations {}",
+            log.hot.len() + log.other.len(),
+            log.violations
+        );
+        println!(
+            "{} {} ordered={} handled/s={:.0} p95 ms={:.1}",
+            load.name,
+            system.name(),
+            expected,
+            expected as f64 / elapsed.as_secs_f64(),
+            percentile(&sorted, 0.95)
+        );
+        if !log.hot.is_empty() {
+            log.hot.sort_unstable();
+            log.other.sort_unstable();
+            println!(
+                "hot p99 ms={:.1} other p99 ms={:.1}",
+                percentile(&log.hot, 0.99),
+                percentile(&log.other, 0.99)
+            );
+        }
     }
     let per = if expected == 0 {
         IDLE.as_secs_f64()
@@ -336,6 +463,7 @@ async fn main() {
         System::OutlastPoll50,
         System::OutlastNotify,
         System::Pgmq,
+        System::PgmqFifo,
     ]
     .into_iter()
     .filter(|s| {
@@ -358,6 +486,18 @@ async fn main() {
             pause: Duration::ZERO,
         },
         Load {
+            name: "uniform",
+            producers: 8,
+            each: 400,
+            pause: Duration::ZERO,
+        },
+        Load {
+            name: "hot",
+            producers: 8,
+            each: 400,
+            pause: Duration::ZERO,
+        },
+        Load {
             name: "idle",
             producers: 0,
             each: 0,
@@ -368,6 +508,20 @@ async fn main() {
         .iter()
         .filter(|l| only.as_deref().is_none_or(|o| o == l.name))
     {
+        let ordered = matches!(load.name, "uniform" | "hot");
+        let systems: Vec<_> = systems
+            .iter()
+            .copied()
+            .filter(|system| match system {
+                System::Pgmq => !ordered,
+                System::PgmqFifo => ordered,
+                _ => true,
+            })
+            .collect();
+        if systems.is_empty() {
+            assert!(only.is_none(), "no selected system supports {}", load.name);
+            continue;
+        }
         let mut results: Vec<Vec<Outcome>> = systems.iter().map(|_| Vec::new()).collect();
         for round in 0..rounds {
             for k in 0..systems.len() {
@@ -401,5 +555,46 @@ async fn main() {
                 fsyncs.0
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_keys_are_shared_across_producers() {
+        let mut keys = HashMap::new();
+        let mut hot = 0;
+        for p in 0..8 {
+            let mut own = std::collections::HashSet::new();
+            for n in 0..400 {
+                own.insert(key("uniform", p, n));
+                *keys.entry(key("uniform", p, n)).or_insert(0) += 1;
+                hot += usize::from(key("hot", p, n) == "hot");
+            }
+            assert_eq!(own.len(), 64);
+        }
+        assert_eq!(keys.len(), 64);
+        assert!(keys.values().all(|&count| count == 50));
+        assert_eq!(hot, 2560);
+        assert_eq!(key("burst", 2, 3), "k2-3");
+    }
+
+    #[test]
+    fn count_alone_cannot_prove_order_or_completeness() {
+        let mut log = Deliveries::default();
+        log.push("a", 1, 10);
+        log.push("b", 1, 20);
+        let expected = HashMap::from([("a".to_owned(), 1), ("b".to_owned(), 1)]);
+        assert!(log.valid(&expected));
+        assert!(!log.valid(&HashMap::from([("a".to_owned(), 2)])));
+        assert!(!log.valid(&HashMap::from([("a".to_owned(), 2), ("b".to_owned(), 1)])));
+        log.push("a", 1, 30);
+        assert!(!log.valid(&HashMap::from([("a".to_owned(), 2), ("b".to_owned(), 1)])));
+        let mut reversed = Deliveries::default();
+        reversed.push("a", 2, 10);
+        reversed.push("a", 1, 20);
+        assert!(!reversed.valid(&HashMap::from([("a".to_owned(), 2)])));
     }
 }

@@ -216,6 +216,7 @@ Each part has a quickstart that runs as it is: it creates the tables, writes in 
 | Inbox | `cargo run --example quickstart_inbox` | A message received twice changes the balance once. |
 | Deadlines | `cargo run --example quickstart_deadline` | A deadline scheduled in a transaction expires a hold when it is due. |
 | Event store | `cargo run --example quickstart_events` | Events appended to a stream in order, and an append at a stale version refused. |
+| Long streams | `cargo run --example snapshot` | [Check a saved version and replay the events after it](https://github.com/chrysaor/outlast/blob/main/outlast/docs/events.md#restore-from-a-snapshot). |
 | Projections | `cargo run --example quickstart_projection` | A projection keeps the balance of each wallet from its events. |
 | Relay | `cargo run --example quickstart_relay` | Committed events are delivered to a broker in order. |
 | Sagas | `cargo run --example trip` | A saga with two steps and a compensation. |

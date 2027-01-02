@@ -36,7 +36,19 @@ Benchmarks of outlast against the measures in the Direction section of [AGENTS.m
 
 The load idle publishes nothing for 10 s and reports the commits, WAL and flushes of each second: what waiting costs. `SYSTEMS`, a comma-separated list of the names above, runs some systems only.
 
-`commits/msg` is the count of transactions the server committed during a run, `xact_commit` of `pg_stat_database`, divided by the messages: it counts the publishing transactions, the claims, the deletes and the polls that found nothing. `wal B/msg` is the WAL the server wrote, `wal_bytes` of `pg_stat_wal`, and `fsyncs/msg` the flushes of WAL to disk, `fsyncs` of `pg_stat_io`, each divided by the messages: a commit that wrote nothing flushes nothing, so these say what the commits cost the disk. pgmq does not keep the order of a key; outlast does, and pays for it in its claim.
+`commits/msg` is the count of transactions the server committed during a run, `xact_commit` of `pg_stat_database`, divided by the messages: it counts the publishing transactions, the claims, the deletes and the polls that found nothing. `wal B/msg` is the WAL the server wrote, `wal_bytes` of `pg_stat_wal`, and `fsyncs/msg` the flushes of WAL to disk, `fsyncs` of `pg_stat_io`, each divided by the messages: a commit that wrote nothing flushes nothing, so these say what the commits cost the disk. The plain pgmq reader does not enforce key order. The two loads below use its FIFO reader.
+
+## Repeated keys
+
+Run `LOAD=hot SYSTEMS=outlast-poll-100,pgmq-fifo ROUNDS=5 make bench BENCH=compare` and repeat with `LOAD=uniform`. Eight producers publish 400 messages each without pauses. Each producer visits all 64 keys in the uniform load. Each key gets 50 messages. In the hot load one key gets 80% of the messages and the rest rotate across 63 keys.
+
+Both systems update the same wallet row for a key before publishing. The balance returned by that update numbers the messages of the key in commit order. The pair of key and balance identifies a message. The run fails if the receiver sees a gap, repeat or inversion, or if the total differs. The shared row serializes publishers of a key. This run cannot tell how they order commits without that lock.
+
+Only these loads use `pgmq-fifo`. It sends the key in the `x-pgmq-group` header and reads at most one message per group with `read_grouped_head_with_poll`. The other loads still use `pgmq`. Both readers poll every 100 ms and delete each batch after receipt.
+
+Each ordered run prints the number checked, receipts per second from producer startup through the last receipt, and p95 alongside the usual p50 and p99. The hot load also prints p99 for the hot key and the remaining keys separately. Latency starts after the wallet update, before enqueue, and ends at receipt. It includes the publishing commit but excludes waiting for the wallet lock and acknowledging delivery.
+
+## Deadline comparison
 
 `cargo run --release -p outlast-bench --bin deadlines` compares the deadlines of outlast with pgmq messages sent with a delay. Each scheduling transaction inserts a row of business data, and each handler updates it: outlast in the transaction that ends the deadline, pgmq in one transaction with `pgmq.delete` for each batch it read.
 

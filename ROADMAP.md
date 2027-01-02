@@ -168,6 +168,19 @@ Each row is done when its check passes in CI.
 
 The two workers can now extend a lease during a [send](outlast/docs/outbox.md#slow-sends) or a [deadline handler](outlast/docs/deadline.md) (issue 102). Both options default to off. Neither changes the release criteria above.
 
+## Performance and feature plan
+
+The order below is the order of experiments as of 2027-01-02. None is a release condition. Keep the defaults and the guarantees of the release candidate. Measure on the same machine, alternate the order of the runs and publish the range as well as the median. Drop a change whose benefit does not pay for its maintenance and operation.
+
+| Priority | Question | Evidence for a decision |
+| --- | --- | --- |
+| P0 | How long does a message wait behind a busy key? | Compare [repeated keys](outlast-bench/README.md#repeated-keys) with [pgmq FIFO](https://pgmq.github.io/pgmq/latest/fifo-queues/). Check order and count before comparing rates. Then separate contention on the business row from contention on the key, and test a failed send and a worker restart. |
+| P1 | Can a deadline committed while a worker sleeps run sooner? | Compare polling with an optional wake after commit, including a lost wake. Aim to halve p99 for immediate work, cut idle statements by 80% with a longer poll and lose at most 5% of throughput in a wave. Count connections and empty polls across workers. |
+| P2 | How much does a long stream cost to load? | Compare full replay with a caller's snapshot and the tail from `read_stream`. Check the same state and version after concurrent appends and a stale snapshot. Count the cost of writing snapshots too. |
+| P3 | Can an operator find and recover stalled work? | Time a recovery with the existing outbox, deadline and projection queries. Record the missing information before adding an API. |
+| P4 | Do frequent batch appends justify a database function? | Revisit [issue 56](https://github.com/chrysaor/outlast/issues/56) with a real workload. Compare one and ten events against SQL and KurrentDB at several network delays. Keep the default free of functions. |
+| P5 | What does it cost to change the number of projection parts? | Measure replay time, lag and recovery after a runner stops with [the existing parts](outlast/docs/projection.md#split-a-projection-into-parts). Keep models that need order across streams on one runner. |
+
 ## After 1.0
 
 A minor release can add these, so none of them holds 1.0 back. None is promised: each is decided by the three steps of [AGENTS.md](AGENTS.md#direction).

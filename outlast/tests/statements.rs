@@ -193,7 +193,7 @@ impl Saga for Trip {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_step_of_a_saga_sends_two_statements_and_one_for_each_thing_it_asks_for() {
+async fn a_step_of_a_saga_uses_a_savepoint_and_forget_ended_is_one_statement() {
     let (_db, pool) = counting().await;
     let mut tx = pool.begin().await.unwrap();
     let repeated = Uuid::new_v4();
@@ -213,7 +213,7 @@ async fn a_step_of_a_saga_sends_two_statements_and_one_for_each_thing_it_asks_fo
         let (delivered, sent) = sent_by(&pool, deliver(&mut tx, &Trip, id, &signal)).await;
         assert_eq!(
             (delivered.unwrap(), sent),
-            (answer, statements),
+            (answer, statements + 2),
             "step {at}"
         );
     }
@@ -222,7 +222,7 @@ async fn a_step_of_a_saga_sends_two_statements_and_one_for_each_thing_it_asks_fo
         forget_ended::<Trip>(&mut tx, Duration::from_secs(60), 10),
     )
     .await;
-    assert_eq!(forget, 2);
+    assert_eq!(forget, 1);
     tx.commit().await.unwrap();
 }
 

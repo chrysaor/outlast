@@ -305,3 +305,33 @@ async fn a_deadline_whose_worker_dies_at_any_point_of_its_step_ends_the_saga_onc
         );
     }
 }
+
+#[tokio::test]
+async fn a_caught_panic_rolls_back_only_the_step_at_every_fail_point() {
+    use futures_util::FutureExt;
+    use std::panic::AssertUnwindSafe;
+
+    let db = database().await;
+    let pool = db.pool().await;
+    for point in ALL {
+        forget_everything(&pool).await;
+        let first = Counter::new("first");
+        let open = Note::Open("t1".into());
+        assert_eq!(
+            send(&pool, &first, Uuid::new_v4(), &open).await,
+            Delivery::Started
+        );
+        let before = written(&pool, "t1").await;
+        let mut tx = pool.begin().await.unwrap();
+        let message = Note::Add("t1".into(), 3);
+        let id = Uuid::new_v4();
+        let dying = Counter::dying_at(point);
+        let result = AssertUnwindSafe(deliver(&mut tx, &dying, id, &message))
+            .catch_unwind()
+            .await;
+        assert!(result.is_err(), "{point}");
+        tx.commit().await.unwrap();
+        assert_eq!(written(&pool, "t1").await, before, "{point}");
+        assert_eq!(send(&pool, &first, id, &message).await, Delivery::Handled);
+    }
+}

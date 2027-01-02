@@ -1099,3 +1099,127 @@ async fn a_message_that_waited_for_its_repeat_sees_the_instance_that_began_meanw
 async fn sent_as(pool: &PgPool, saga: &Counter, message_id: Uuid, note: Note) -> Delivery {
     send(pool, saga, message_id, note).await.unwrap()
 }
+
+#[tokio::test]
+async fn a_dropped_step_leaves_no_partial_writes_when_the_caller_commits() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = Uuid::new_v4();
+    let held = Counter::new("cancelled").held_until(&Arc::new(Notify::new()));
+    let mut tx = pool.begin().await.unwrap();
+    Counter::new("caller")
+        .record(&mut tx, "before".into())
+        .await
+        .unwrap();
+    within("the effect to be written", async {
+        tokio::select! {
+            () = held.entered.notified() => (),
+            result = deliver(&mut tx, &held, id, &Note::Open("t1")) => panic!("{result:?}"),
+        }
+    })
+    .await;
+    tx.commit().await.unwrap();
+    assert_eq!(notes(&pool).await, [by("caller", "before")]);
+    assert!(!received(&pool, id).await);
+    assert!(saga(&pool, "tally", "t1").await.is_none());
+    assert!(outbox(&pool).await.is_empty());
+    assert!(deadlines(&pool).await.is_empty());
+    let retry = Counter::new("retry");
+    assert_eq!(
+        send(&pool, &retry, id, Note::Open("t1")).await.unwrap(),
+        Delivery::Started
+    );
+    assert_eq!(
+        send(&pool, &retry, id, Note::Open("t1")).await.unwrap(),
+        Delivery::Duplicate
+    );
+    assert_eq!(
+        notes(&pool).await,
+        [by("caller", "before"), by("retry", "opened")]
+    );
+    assert_eq!(tally(&pool).await.version, 1);
+    assert_eq!(outbox(&pool).await.len(), 1);
+    assert_eq!(deadlines(&pool).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_cleanup_keeps_the_ended_saga_and_its_receipts() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let counter = Counter::new("worker");
+    let id = Uuid::new_v4();
+    assert_eq!(
+        send(&pool, &counter, id, Note::Open("t1")).await.unwrap(),
+        Delivery::Started
+    );
+    took(&pool, &counter, Note::Close("t1")).await;
+    ended_days_ago(&pool, "t1", 31).await;
+    received_days_ago(&pool, id, 31).await;
+    sqlx::query("CREATE TABLE retained (consumer text, message_id uuid, FOREIGN KEY (consumer, message_id) REFERENCES outlast_inbox)")
+        .execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO retained SELECT consumer, message_id FROM outlast_inbox WHERE message_id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let result = forget_ended::<Counter>(&mut conn, MONTH, 100).await;
+    assert!(
+        matches!(result, Err(Error::Database(sqlx::Error::Database(e))) if e.is_foreign_key_violation())
+    );
+    assert!(received(&pool, id).await);
+    assert!(tally(&pool).await.ended);
+}
+
+#[tokio::test]
+async fn an_ignored_step_error_does_not_consume_the_message() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let newer = NewerCounter(Counter::new("new"));
+    took(&pool, &newer, Note::Open("t1")).await;
+    took(&pool, &newer, Note::Pause("t1")).await;
+    let id = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    let result = deliver(&mut tx, &Counter::new("old"), id, &Note::Add("t1", 5)).await;
+    assert!(matches!(result, Err(Error::UnknownState { .. })));
+    tx.commit().await.unwrap();
+    assert!(!received(&pool, id).await);
+    assert_eq!(
+        send(&pool, &newer, id, Note::Add("t1", 5)).await.unwrap(),
+        Delivery::Handled
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_update_waiting_to_delete_a_deadline_leaves_the_old_step_intact() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let counter = Counter::new("worker");
+    took(&pool, &counter, Note::Open("t1")).await;
+    let before = tally(&pool).await;
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM outlast_deadline FOR UPDATE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let id = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    tokio::select! {
+        () = someone_waits_for_a_lock(&pool) => (),
+        result = deliver(&mut tx, &counter, id, &Note::Close("t1")) => panic!("{result:?}"),
+    }
+    blocker.rollback().await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(tally(&pool).await, before);
+    assert!(!received(&pool, id).await);
+    assert_eq!(notes(&pool).await, [by("worker", "opened")]);
+    assert_eq!(outbox(&pool).await.len(), 1);
+    assert_eq!(deadlines(&pool).await.len(), 1);
+    assert_eq!(
+        send(&pool, &counter, id, Note::Close("t1")).await.unwrap(),
+        Delivery::Handled
+    );
+    assert!(tally(&pool).await.ended);
+}

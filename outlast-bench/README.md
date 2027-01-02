@@ -267,13 +267,33 @@ Run [50222594721](https://github.com/chrysaor/outlast/actions/runs/50222594721) 
 | catch-up, each event | 1,104 events/s | | A transaction and a position write for each event |
 | live, poll 50 ms | p50 28 ms, p99 54 ms | | Half the poll on average, as a poll gives |
 
-A step of a saga was measured later, in run [51392812741](https://github.com/chrysaor/outlast/actions/runs/51392812741) on 2026-12-24: 3,327/s, p99 3.64 ms, against 4,492/s, p99 2.60 ms, of the hand-written SQL, 1.35x. outlast sent five statements for it, one for each thing it writes and one for the lock. It sends four now, with the message and the lock in one. Run [51399184306](https://github.com/chrysaor/outlast/actions/runs/51399184306) ran both forms in turns, eight rounds for each delay that `tc netem` added on the way to the database, and these are the medians of p50. The saving is a round trip, so it needs a database that is a network away:
+A step of a saga was measured later, in run [51392812741](https://github.com/chrysaor/outlast/actions/runs/51392812741) on 2026-12-24: 3,327/s, p99 3.64 ms, against 4,492/s, p99 2.60 ms, of the hand-written SQL, 1.35x. outlast sent five statements for it, one for each thing it writes and one for the lock. The next version sent four, with the message and the lock in one. Run [51399184306](https://github.com/chrysaor/outlast/actions/runs/51399184306) ran both forms in turns, eight rounds for each delay that `tc netem` added on the way to the database, and these are the medians of p50. The saving is a round trip, so it needs a database that is a network away:
 
 | Delay added | Five statements | Four statements |
 | --- | --- | --- |
 | None, the database on the same machine | 2.51 ms | 2.71 ms |
 | 0.3 ms | 4.59 ms | 4.38 ms |
 | 1 ms | 10.84 ms | 9.80 ms |
+
+### Cost of protecting a saga step
+
+Run `PARTS=saga make bench BENCH=parts`. On arm64 with PostgreSQL 18.7
+we alternated the order of the old and new builds over four pairs of
+runs. Each run measured 16,000 steps and then the hand-written SQL.
+The table gives medians and ranges. The SQL has eight samples.
+
+| Build | Statements per step | Steps/s | p50 ms | p95 ms | p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before (19e23bc) | 4 | 890.5 (683-1323) | 7.82 (5.19-10.14) | 16.64 (11.06-22.90) | 26.17 (17.33-34.60) |
+| With savepoint | 6 | 588.5 (537-701) | 12.05 (10.02-13.41) | 25.05 (20.28-26.57) | 36.71 (32.54-37.99) |
+| Hand-written SQL | 2 | 931 (802-1386) | 7.18 (4.85-8.69) | 16.60 (11.23-18.95) | 25.55 (17.41-30.31) |
+
+The savepoint and release add two round trips. Median throughput fell
+34% here. The wide ranges make the size of the cost uncertain. Neither
+the old build nor the hand-written SQL protects a caller that drops
+the step midway and then commits the surrounding transaction. The
+savepoint protects all writes on the connection across application
+effects that can await arbitrary database operations.
 
 Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
 

@@ -106,9 +106,9 @@ to 1,894. With three or more keys that version still checked for earlier
 messages as it scanned. The uniform load went from 3,007 to 3,023 receipts/s.
 In the hot load, p99 for the other keys went from 65.5 to 69.7 ms.
 
-With `LOAD=eight` the dispatcher can use the (key, id) index to find
-the oldest message of each key. It stops looking for keys at the ninth
-and uses the general claim over the whole queue if it finds one. This
+At 4c21bf0 the dispatcher could use the (key, id) index to find
+the oldest message of each of up to eight keys. It stopped at the ninth
+and used the general claim over the whole queue if it found one. This
 bounds the number of index lookups before that claim on a large set of
 keys. The cutoff is an internal choice for this workload.
 
@@ -127,6 +127,47 @@ two keys and from 2,977 to 2,993 with 64 uniform keys. The uniform p99
 went from 78.2 to 79.8 ms. With one hot key, receipts/s went from 589
 to 635 while publishes/s went from 1,390 to 1,335. Three rounds give
 limited evidence for small differences.
+
+### Around the key limit
+
+Run `LOAD=nine SYSTEMS=outlast-poll-100,pgmq-fifo ROUNDS=4 make bench BENCH=compare`.
+Repeat with `eight`, `sixteen`, `seventeen`, `thirty-two`, `thirty-three`,
+`uniform` and `hot`. Each numbered load starts producer p at key p and
+cycles through the named number of keys. Each producer sends 400 messages,
+so counts per key for that producer can differ by one. The 64-key
+uniform load keeps its original starting offsets.
+
+Four rounds on arm64 with PostgreSQL 18.7 rotated the starting system
+each round. These are medians of the p99 in ms and the range of the four
+runs. All 128 runs checked 3,200 receipts in key order. The three outlast
+builds used the same workload and varied only the number of keys checked
+by index before falling back to the general claim. The baseline is
+cb05ab7 with these loads. The 16-key build stopped at the 17th key.
+
+| Load | 8 keys (baseline) | 16 keys | 32 keys | pgmq FIFO |
+| --- | ---: | ---: | ---: | ---: |
+| eight | 321.9 (281.3-377.2) | 303.8 (288-321) | 291.2 (285.3-403.2) | 1924.3 (1198.1-3649.7) |
+| nine | 748.5 (566.2-792.5) | 173.7 (170.6-200.4) | 196.2 (176.3-274.5) | 2084.0 (103-3955.1) |
+| sixteen | 87.4 (84.2-92.3) | 94.2 (92.1-97.2) | 91.3 (83-105.3) | 96.1 (67.4-105.6) |
+| seventeen | 94.5 (84.5-96.4) | 96.6 (89.2-100.7) | 94.7 (91.8-101.1) | 105.8 (104-108.7) |
+| thirty-two | 100.6 (96.2-116.6) | 94.7 (83.5-103.7) | 98.6 (95.9-99.9) | 110.2 (107-116.8) |
+| thirty-three | 94.1 (93.3-94.9) | 95.0 (87.8-100.4) | 93.3 (93.1-96.3) | 103.8 (103.1-108.2) |
+| uniform | 84.6 (81.6-85.6) | 85.0 (82.6-88.2) | 85.2 (74.7-87.6) | 79.0 (76.5-98.4) |
+| hot | 2808.3 (2702.3-2893.1) | 2859.1 (2573.2-3360.3) | 2863.4 (2715.8-3156.1) | 10847.9 (6438.9-11181.9) |
+
+With nine keys the 32-key build raised median receipts/s from 1,793
+(1,521-1,960) to 2,596 (2,174-2,779). Median p50 fell from 501 to 137 ms
+and p95 from 745 to 193 ms. The 16-key build also helped. We chose 32
+because it kept the claim under 1,000 block accesses even with 20,000
+messages behind a blocked head and up to 31 other keys
+([`tests/statements.rs`](../outlast/tests/statements.rs)).
+
+The extra index searches cost work on larger queues. With 33 keys
+the general claim still ran. In the hot load p99 rose about 2% while
+p99 for the other keys went from 66.4 to 62.9 ms. With 17 keys median
+receipts/s fell from 2,896 to 2,738 with one run at 1,371. Four runs
+give little evidence for small differences. These loads measure a
+publishing burst. They do not bound delay behind an arbitrary backlog.
 
 ## Deadline comparison
 

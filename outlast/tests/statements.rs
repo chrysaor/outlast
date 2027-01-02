@@ -324,7 +324,7 @@ async fn enabling_extensions_adds_no_statement_to_a_short_send() {
 }
 
 #[tokio::test]
-async fn a_dispatcher_skips_the_tail_of_a_blocked_key_among_up_to_eight_keys() {
+async fn a_dispatcher_skips_the_tail_of_a_blocked_key_among_up_to_32_keys() {
     let (_db, pool) = counting().await;
     let dispatcher = Dispatcher::new(pool.clone(), Nothing, DispatcherConfig::default());
     outbox::publish(&pool, "busy", "unknown", &0).await.unwrap();
@@ -344,7 +344,7 @@ async fn a_dispatcher_skips_the_tail_of_a_blocked_key_among_up_to_eight_keys() {
     assert_eq!(dispatcher.run_once().await.unwrap(), None);
     check_claim_cost(&pool, 1).await;
 
-    for keys in 2..=10 {
+    for keys in 2..=34 {
         if keys > 2 {
             outbox::publish(&pool, &format!("k{keys}"), "unknown", &0)
                 .await
@@ -366,7 +366,7 @@ async fn a_dispatcher_skips_the_tail_of_a_blocked_key_among_up_to_eight_keys() {
             Some(outbox::Outcome::Delivered(other)),
             "{keys} keys"
         );
-        if keys <= 8 {
+        if keys <= 32 {
             check_claim_cost(&pool, keys).await;
         }
     }

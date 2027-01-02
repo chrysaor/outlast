@@ -19,11 +19,25 @@ const WALLET: &str = "CREATE TABLE wallet (id text PRIMARY KEY, balance bigint N
 const WORKERS: usize = 2;
 const EACH_TAKES: usize = 16;
 
+fn group_size(load: &str) -> Option<usize> {
+    match load {
+        "pair" => Some(2),
+        "eight" => Some(8),
+        "nine" => Some(9),
+        "sixteen" => Some(16),
+        "seventeen" => Some(17),
+        "thirty-two" => Some(32),
+        "thirty-three" => Some(33),
+        _ => None,
+    }
+}
+
 fn key(load: &str, producer: usize, n: usize) -> String {
+    if let Some(size) = group_size(load) {
+        return format!("k{}", (n + producer) % size);
+    }
     let index = n * 8 + producer;
     match load {
-        "eight" => format!("k{}", (n + producer) % 8),
-        "pair" => format!("k{}", (n + producer) % 2),
         "uniform" => format!("k{}", (n + producer * 8) % 64),
         "hot" if !index.is_multiple_of(5) => "hot".to_owned(),
         "hot" => format!("k{}", index / 5 % 63),
@@ -133,8 +147,17 @@ struct Load {
 }
 
 impl Load {
+    fn repeated(name: &'static str) -> Self {
+        Self {
+            name,
+            producers: 8,
+            each: 400,
+            pause: Duration::ZERO,
+        }
+    }
+
     fn ordered(&self) -> bool {
-        matches!(self.name, "uniform" | "hot" | "pair" | "eight")
+        matches!(self.name, "uniform" | "hot") || group_size(self.name).is_some()
     }
 }
 
@@ -493,30 +516,15 @@ async fn main() {
             each: 1500,
             pause: Duration::ZERO,
         },
-        Load {
-            name: "eight",
-            producers: 8,
-            each: 400,
-            pause: Duration::ZERO,
-        },
-        Load {
-            name: "pair",
-            producers: 8,
-            each: 400,
-            pause: Duration::ZERO,
-        },
-        Load {
-            name: "uniform",
-            producers: 8,
-            each: 400,
-            pause: Duration::ZERO,
-        },
-        Load {
-            name: "hot",
-            producers: 8,
-            each: 400,
-            pause: Duration::ZERO,
-        },
+        Load::repeated("pair"),
+        Load::repeated("eight"),
+        Load::repeated("nine"),
+        Load::repeated("sixteen"),
+        Load::repeated("seventeen"),
+        Load::repeated("thirty-two"),
+        Load::repeated("thirty-three"),
+        Load::repeated("uniform"),
+        Load::repeated("hot"),
         Load {
             name: "idle",
             producers: 0,
@@ -584,14 +592,27 @@ mod tests {
 
     #[test]
     fn each_producer_publishes_to_every_key_in_small_groups() {
-        for (load, size) in [("pair", 2), ("eight", 8)] {
+        for (load, size) in [
+            ("pair", 2),
+            ("eight", 8),
+            ("nine", 9),
+            ("sixteen", 16),
+            ("seventeen", 17),
+            ("thirty-two", 32),
+            ("thirty-three", 33),
+        ] {
+            assert!(Load::repeated(load).ordered());
             for producer in 0..8 {
                 let mut counts = HashMap::new();
                 for n in 0..400 {
                     *counts.entry(key(load, producer, n)).or_insert(0) += 1;
                 }
                 assert_eq!(counts.len(), size);
-                assert!(counts.values().all(|&count| count == 400 / size));
+                assert!(
+                    counts
+                        .values()
+                        .all(|&count| (400 / size..=400_usize.div_ceil(size)).contains(&count))
+                );
             }
         }
     }

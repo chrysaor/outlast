@@ -10,9 +10,9 @@ WHERE o.id = ANY((
             SELECT key, id FROM outlast_outbox WHERE key > heads.key
             ORDER BY key, id LIMIT 1
         ) AS next_key
-        WHERE heads.n < 9
+        WHERE heads.n < 33
     )
-    SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM heads WHERE n = 9) THEN ARRAY(
+    SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM heads WHERE n = 33) THEN ARRAY(
         SELECT head.id FROM outlast_outbox head
         WHERE head.id = ANY(ARRAY(SELECT id FROM heads))
           AND head.kind = ANY($3) AND head.available_at <= (SELECT now())

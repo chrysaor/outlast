@@ -40,7 +40,7 @@ The load idle publishes nothing for 10 s and reports the commits, WAL and flushe
 
 ## Repeated keys
 
-Run `LOAD=hot SYSTEMS=outlast-poll-100,pgmq-fifo ROUNDS=5 make bench BENCH=compare` and repeat with `LOAD=uniform` and `LOAD=pair`. Eight producers publish 400 messages each without pauses. Each producer visits all 64 keys in the uniform load. Each key gets 50 messages. In the pair load each producer alternates between two keys, for 1,600 messages per key. In the hot load one key gets 80% of the messages and the rest rotate across 63 keys.
+Run `LOAD=hot SYSTEMS=outlast-poll-100,pgmq-fifo ROUNDS=5 make bench BENCH=compare` and repeat with `LOAD=uniform`, `LOAD=pair` and `LOAD=eight`. Eight producers publish 400 messages each without pauses. Each producer visits all 64 keys in the uniform load. Each key gets 50 messages. In the pair load each producer alternates between two keys, for 1,600 messages per key. With `LOAD=eight` each producer visits all eight keys, for 400 messages per key. In the hot load one key gets 80% of the messages and the rest rotate across 63 keys.
 
 Both systems update the same wallet row for a key before publishing. The balance returned by that update numbers the messages of the key in commit order. The pair of key and balance identifies a message. The run fails if the receiver sees a gap, repeat or inversion, or if the total differs. The shared row serializes publishers of a key. This run cannot tell how they order commits without that lock.
 
@@ -60,9 +60,31 @@ checking eligibility. All nine runs checked 3,200 receipts in key order.
 | pgmq FIFO | 278 (266-408) | 2823.8 | 9521.5 | 9555.3 (5131.4-10156.5) |
 
 The gain was in draining the queue. Median publishes/s went from 1,923
-to 1,894. With three or more keys the claim still checks for earlier
-messages as it scans. The uniform load went from 3,007 to 3,023 receipts/s.
+to 1,894. With three or more keys that version still checked for earlier
+messages as it scanned. The uniform load went from 3,007 to 3,023 receipts/s.
 In the hot load, p99 for the other keys went from 65.5 to 69.7 ms.
+
+With `LOAD=eight` the dispatcher can use the (key, id) index to find
+the oldest message of each key. It stops looking for keys at the ninth
+and uses the general claim over the whole queue if it finds one. This
+bounds the number of index lookups before that claim on a large set of
+keys. The cutoff is an internal choice for this workload.
+
+Three rounds on arm64 and PostgreSQL 18.7 in rotating order gave these
+medians and ranges. The baseline is the two-key claim at 48d0504 with
+the eight-key load. Each run checked 3,200 receipts in key order.
+
+| Claim | Receipts/s | p50 ms | p95 ms | p99 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Two-key claim | 1473 (1437-1579) | 738.4 | 1074.4 | 1078.3 (930.5-1162.1) |
+| Up to eight keys | 2599 (2545-2644) | 185.5 | 255.0 | 261.1 (250.4-278.3) |
+| pgmq FIFO | 661 (654-2637) | 1899.6 | 3905.8 | 3914.2 (170.0-3925.5) |
+
+In the same comparison, median receipts/s went from 929 to 937 with
+two keys and from 2,977 to 2,993 with 64 uniform keys. The uniform p99
+went from 78.2 to 79.8 ms. With one hot key, receipts/s went from 589
+to 635 while publishes/s went from 1,390 to 1,335. Three rounds give
+limited evidence for small differences.
 
 ## Deadline comparison
 

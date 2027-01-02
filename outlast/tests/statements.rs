@@ -324,7 +324,7 @@ async fn enabling_extensions_adds_no_statement_to_a_short_send() {
 }
 
 #[tokio::test]
-async fn a_dispatcher_skips_the_tail_of_a_blocked_key_with_or_without_a_second_key() {
+async fn a_dispatcher_skips_the_tail_of_a_blocked_key_among_up_to_eight_keys() {
     let (_db, pool) = counting().await;
     let dispatcher = Dispatcher::new(pool.clone(), Nothing, DispatcherConfig::default());
     outbox::publish(&pool, "busy", "unknown", &0).await.unwrap();
@@ -342,27 +342,37 @@ async fn a_dispatcher_skips_the_tail_of_a_blocked_key_with_or_without_a_second_k
         .unwrap();
     forget_sent(&pool).await;
     assert_eq!(dispatcher.run_once().await.unwrap(), None);
-    check_claim_cost(&pool).await;
+    check_claim_cost(&pool, 1).await;
 
-    let other = outbox::publish(&pool, "other", "charged", &1)
+    for keys in 2..=10 {
+        if keys > 2 {
+            outbox::publish(&pool, &format!("k{keys}"), "unknown", &0)
+                .await
+                .unwrap();
+        }
+        let other = outbox::publish(&pool, "other", "charged", &1)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE outlast_outbox SET available_at = now() - interval '1 hour' WHERE message_id = $1",
+        )
+        .bind(other)
+        .execute(&pool)
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE outlast_outbox SET available_at = now() - interval '1 hour' WHERE message_id = $1",
-    )
-    .bind(other)
-    .execute(&pool)
-    .await
-    .unwrap();
-    forget_sent(&pool).await;
-    assert_eq!(
-        dispatcher.run_once().await.unwrap(),
-        Some(outbox::Outcome::Delivered(other))
-    );
-    check_claim_cost(&pool).await;
+        forget_sent(&pool).await;
+        assert_eq!(
+            dispatcher.run_once().await.unwrap(),
+            Some(outbox::Outcome::Delivered(other)),
+            "{keys} keys"
+        );
+        if keys <= 8 {
+            check_claim_cost(&pool, keys).await;
+        }
+    }
 }
 
-async fn check_claim_cost(pool: &PgPool) {
+async fn check_claim_cost(pool: &PgPool, keys: usize) {
     let blocks: i64 = sqlx::query_scalar(
         "SELECT shared_blks_hit + shared_blks_read FROM pg_stat_statements \
          WHERE query LIKE 'UPDATE outlast_outbox%lease_token%'",
@@ -370,5 +380,8 @@ async fn check_claim_cost(pool: &PgPool) {
     .fetch_one(pool)
     .await
     .unwrap();
-    assert!(blocks < 1000, "the claim accessed {blocks} blocks");
+    assert!(
+        blocks < 1000,
+        "the claim accessed {blocks} blocks for {keys} keys"
+    );
 }

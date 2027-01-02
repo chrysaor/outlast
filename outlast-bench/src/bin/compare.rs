@@ -22,6 +22,7 @@ const EACH_TAKES: usize = 16;
 fn key(load: &str, producer: usize, n: usize) -> String {
     let index = n * 8 + producer;
     match load {
+        "eight" => format!("k{}", (n + producer) % 8),
         "pair" => format!("k{}", (n + producer) % 2),
         "uniform" => format!("k{}", (n + producer * 8) % 64),
         "hot" if !index.is_multiple_of(5) => "hot".to_owned(),
@@ -129,6 +130,12 @@ struct Load {
     producers: usize,
     each: usize,
     pause: Duration,
+}
+
+impl Load {
+    fn ordered(&self) -> bool {
+        matches!(self.name, "uniform" | "hot" | "pair" | "eight")
+    }
 }
 
 struct Outcome {
@@ -267,7 +274,7 @@ async fn run(system: System, load: &Load) -> Outcome {
     }
     let expected = load.producers * load.each;
     let record = Record::new(expected);
-    let ordered = matches!(load.name, "uniform" | "hot" | "pair");
+    let ordered = load.ordered();
     let receiver = Receiver {
         record: record.clone(),
         deliveries: ordered.then(Default::default),
@@ -487,6 +494,12 @@ async fn main() {
             pause: Duration::ZERO,
         },
         Load {
+            name: "eight",
+            producers: 8,
+            each: 400,
+            pause: Duration::ZERO,
+        },
+        Load {
             name: "pair",
             producers: 8,
             each: 400,
@@ -515,7 +528,7 @@ async fn main() {
         .iter()
         .filter(|l| only.as_deref().is_none_or(|o| o == l.name))
     {
-        let ordered = matches!(load.name, "uniform" | "hot" | "pair");
+        let ordered = load.ordered();
         let systems: Vec<_> = systems
             .iter()
             .copied()
@@ -570,14 +583,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_producer_publishes_to_both_keys() {
-        for producer in 0..8 {
-            let mut counts = HashMap::new();
-            for n in 0..400 {
-                *counts.entry(key("pair", producer, n)).or_insert(0) += 1;
+    fn each_producer_publishes_to_every_key_in_small_groups() {
+        for (load, size) in [("pair", 2), ("eight", 8)] {
+            for producer in 0..8 {
+                let mut counts = HashMap::new();
+                for n in 0..400 {
+                    *counts.entry(key(load, producer, n)).or_insert(0) += 1;
+                }
+                assert_eq!(counts.len(), size);
+                assert!(counts.values().all(|&count| count == 400 / size));
             }
-            assert_eq!(counts.len(), 2);
-            assert!(counts.values().all(|&count| count == 200));
         }
     }
 

@@ -1745,7 +1745,10 @@ async fn a_locked_head_never_exposes_its_successor_when_the_number_of_keys_chang
     within("the dispatcher to skip the locked head", async {
         assert_eq!(dispatcher.run_once().await.unwrap(), Some(Outcome::Delivered(other)));
         assert_eq!(dispatcher.run_once().await.unwrap(), None);
-        publish(&pool, "a", "unknown", "a2").await.unwrap();
+        for key in ["a", "b", "c", "d", "e", "f", "g"] {
+            publish(&pool, key, "unknown", "held").await.unwrap();
+        }
+        assert_eq!(dispatcher.run_once().await.unwrap(), None);
         let middle = publish(&pool, "m", "note", "m1").await.unwrap();
         sqlx::query("UPDATE outlast_outbox SET available_at = now() - interval '1 minute' WHERE message_id = $1")
             .bind(middle).execute(&pool).await.unwrap();
@@ -1755,5 +1758,5 @@ async fn a_locked_head_never_exposes_its_successor_when_the_number_of_keys_chang
     tx.rollback().await.unwrap();
     drain(&dispatcher).await;
     assert_eq!(wire.payloads(), vec!["a1", "m1", "z1", "z2"]);
-    assert_eq!(left_in_outbox(&pool).await, 1);
+    assert_eq!(left_in_outbox(&pool).await, 7);
 }

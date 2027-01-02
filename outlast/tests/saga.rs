@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use outlast::deadline::{Backoff, DeadlineWorker, Outcome, WorkerConfig};
-use outlast::saga::{BoxError, Delivery, Error, Saga, Step, Timeouts, deliver, forget_ended};
+use outlast::saga::{
+    BoxError, Delivery, Error, Saga, Step, Timeouts, deliver, deliver_owned, forget_ended,
+};
 use outlast_testkit::{Postgres, eventually, within};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1222,4 +1224,81 @@ async fn a_cancelled_update_waiting_to_delete_a_deadline_leaves_the_old_step_int
         Delivery::Handled
     );
     assert!(tally(&pool).await.ended);
+}
+
+#[tokio::test]
+async fn an_owned_delivery_returns_the_transaction_only_on_success() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = Uuid::new_v4();
+    let note = Note::Open("t1");
+    let held = Counter::new("cancelled").held_until(&Arc::new(Notify::new()));
+    let mut tx = pool.begin().await.unwrap();
+    Counter::new("caller")
+        .record(&mut tx, "before".into())
+        .await
+        .unwrap();
+    within("the owned step to write its effect", async {
+        tokio::select! {
+            () = held.entered.notified() => (),
+            result = deliver_owned(tx, &held, id, &note) => panic!("{result:?}"),
+        }
+    })
+    .await;
+    let retry = Counter::new("retry");
+    let (tx, delivery) = deliver_owned(pool.begin().await.unwrap(), &retry, id, &note)
+        .await
+        .unwrap();
+    assert_eq!(delivery, Delivery::Started);
+    assert!(notes(&pool).await.is_empty());
+    assert!(!received(&pool, id).await);
+    tx.rollback().await.unwrap();
+    let (mut tx, delivery) = deliver_owned(pool.begin().await.unwrap(), &retry, id, &note)
+        .await
+        .unwrap();
+    assert_eq!(delivery, Delivery::Started);
+    retry.record(&mut tx, "after".into()).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        send(&pool, &retry, id, note).await.unwrap(),
+        Delivery::Duplicate
+    );
+    assert_eq!(
+        notes(&pool).await,
+        [by("retry", "opened"), by("retry", "after")]
+    );
+    assert_eq!(tally(&pool).await.version, 1);
+    assert_eq!(outbox(&pool).await.len(), 1);
+    assert_eq!(deadlines(&pool).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_owned_delivery_rolls_back_only_the_scope_it_received() {
+    use sqlx::Acquire;
+
+    let db = database().await;
+    let pool = db.pool().await;
+    let newer = NewerCounter(Counter::new("new"));
+    took(&pool, &newer, Note::Open("t1")).await;
+    took(&pool, &newer, Note::Pause("t1")).await;
+    let old = Counter::new("old");
+    let mut outer = pool.begin().await.unwrap();
+    old.record(&mut outer, "outer".into()).await.unwrap();
+    let mut inner = outer.begin().await.unwrap();
+    old.record(&mut inner, "inner".into()).await.unwrap();
+    let id = Uuid::new_v4();
+    let result = deliver_owned(inner, &old, id, &Note::Add("t1", 5))
+        .await
+        .unwrap_err();
+    assert!(matches!(result, Error::UnknownState { .. }));
+    outer.commit().await.unwrap();
+    assert_eq!(
+        notes(&pool).await,
+        [by("new", "opened"), by("new", "paused"), by("old", "outer")]
+    );
+    assert!(!received(&pool, id).await);
+    assert_eq!(
+        send(&pool, &newer, id, Note::Add("t1", 5)).await.unwrap(),
+        Delivery::Handled
+    );
 }

@@ -295,6 +295,49 @@ the step midway and then commits the surrounding transaction. The
 savepoint protects all writes on the connection across application
 effects that can await arbitrary database operations.
 
+### Recovering saga throughput
+
+Run `PARTS=saga make bench BENCH=parts` for `deliver`. Set
+`SAGA_OWNED=1` for `deliver_owned`. Both use the same caller commit.
+The last command of this step now shares the state update. Passing
+the transaction by value also saves the savepoint and its release.
+Only do this if earlier writes can roll back with the step.
+
+Separate runs on one arm64 host were noisy. Each entry below gives
+the medians of four runs of 16,000 steps, alternating builds, with
+hand-written SQL after each run. The first series compared the two
+borrowed calls. The second included the owned call.
+
+| Series | Build | Steps/s | p50 ms | p95 ms | p99 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 77ba5ca | 624.5 | 11.48 | 22.645 | 32.10 |
+| 1 | deliver | 703.5 | 10.015 | 21.64 | 32.87 |
+| 1 | Hand-written SQL (8 runs) | 1017.5 | 6.80 | 14.74 | 22.61 |
+| 2 | 77ba5ca | 743 | 9.42 | 19.68 | 30.055 |
+| 2 | deliver | 530.5 | 13.28 | 28.925 | 47.71 |
+| 2 | deliver_owned | 802.5 | 8.545 | 18.565 | 30.445 |
+| 2 | Hand-written SQL (12 runs) | 1007 | 7.055 | 14.35 | 22.02 |
+
+To shorten the time between comparisons, a local harness ran the
+`parts` saga workload on one pool with the same 400 instances. It
+linked rc.2, 77ba5ca and this build side by side. Each block ran
+8 workers x 250 steps. After one warm-up round, 12 rounds rotated
+the four labels through positions 0, 1, 3, 2 by adding the round
+number modulo four. Labels 0 through 3 are the rows below in order.
+These are medians of block results, including the median of the p99s.
+
+| Path | Statements | Steps/s (range) | p50 ms | p95 ms | p99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| rc.2 (no protection against a partial commit) | 4 | 1131.5 (532-1347) | 6.325 | 11.815 | 15.81 |
+| 77ba5ca | 6 | 939 (284-1156) | 7.57 | 13.69 | 19.57 |
+| deliver | 5 | 1150.5 (271-1356) | 6.575 | 10.515 | 14.725 |
+| deliver_owned | 3 | 1287.5 (760-1565) | 5.79 | 10.40 | 15.93 |
+
+Against 77ba5ca, throughput rose in 11 of 12 rounds for `deliver`
+and all 12 for `deliver_owned`. The p99 fell in 8 and 10 respectively.
+The statement savings are repeatable. The longer runs disagree on
+throughput and show no consistent p99 gain. Measure on your own load.
+
 Before #45 and #46 the head of `append` ran on a plan that PostgreSQL kept from the first appends on an empty store, which read the whole table for the event ids: on the same machine an append of ten events took a p99 of 25 to 81 ms and grew with the store.
 
 ## Rebuild a projection

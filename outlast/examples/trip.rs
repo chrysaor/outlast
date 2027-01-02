@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use outlast::outbox::{Dispatcher, DispatcherConfig, Message, Transport};
-use outlast::saga::{BoxError, Saga, Step, deliver};
+use outlast::saga::{BoxError, Saga, Step, deliver_owned};
 use outlast_testkit::Postgres;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
@@ -135,8 +135,8 @@ impl Transport for AirlineAndBank {
             "charge-card" => Event::CardDeclined(trip),
             _ => Event::SeatReleased(trip),
         };
-        let mut tx = self.pool.begin().await?;
-        let _ = deliver(&mut tx, &BookTrip, command.id, &answer).await?;
+        let tx = self.pool.begin().await?;
+        let (tx, _) = deliver_owned(tx, &BookTrip, command.id, &answer).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -147,8 +147,8 @@ async fn book(pool: &PgPool, trip: &str, price: i64) -> Result<Vec<String>, BoxE
         trip: trip.to_owned(),
         price,
     };
-    let mut tx = pool.begin().await?;
-    let _ = deliver(&mut tx, &BookTrip, Uuid::new_v4(), &request).await?;
+    let tx = pool.begin().await?;
+    let (tx, _) = deliver_owned(tx, &BookTrip, Uuid::new_v4(), &request).await?;
     tx.commit().await?;
 
     let partners = AirlineAndBank { pool: pool.clone() };

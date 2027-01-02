@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `saga::deliver_owned` takes your transaction by value and returns it on success for you to commit. It saves two statements. Use it only if earlier work in the transaction can roll back on error or cancellation.
+
+### Changed
+
+- A saga step that sends commands, stays open and leaves the deadline setting alone sends its last command and state update in one statement. This saves one round trip and keeps the savepoint.
+
 ## [1.0.0-rc.3] - 2027-01-03
 
 The third release candidate for 1.0. To try it, set `outlast = "1.0.0-rc.3"`. The migrations and defaults are unchanged from rc.2.

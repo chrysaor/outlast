@@ -166,6 +166,14 @@ CI checks compatibility and the examples. Production use needs evidence from a s
 | A service has used it | A service outside this repository has run on 0.7.0 or later in production for a month, and nothing it met needs a break of the API. A break starts the month again | Open. Record the version, dates in production and any API changes the service needed. The first eligible release was [0.7.0](https://github.com/chrysaor/outlast/tree/v0.7.0) on 2026-12-23. |
 | 1.0.0 matches the final candidate | `cargo semver-checks` passes and the library source and migrations match the final candidate | Open. The [changes since rc.2](https://github.com/chrysaor/outlast/compare/v1.0.0-rc.2...19e23bc) include the outbox claim and deadline wake API. Migrations are unchanged. |
 
+### Saga performance before 1.0
+
+Recover as much of the [throughput before the savepoint](outlast-bench/README.md#cost-of-protecting-a-saga-step)
+as possible without giving up rollback on cancellation or the order of
+commands for one key. Compare the same step on the same machine with
+`PARTS=saga make bench BENCH=parts`. Record statements, throughput and
+p50, p95 and p99. Keep the cancellation, retry and lock tests passing.
+
 ### Candidate comparison
 
 The [19e23bc tree](https://github.com/chrysaor/outlast/tree/19e23bc) has

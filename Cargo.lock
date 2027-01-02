@@ -1687,23 +1687,6 @@ dependencies = [
 [[package]]
 name = "outlast"
 version = "1.0.0-rc.2"
-dependencies = [
- "fail-parallel",
- "futures-util",
- "outlast 0.7.3",
- "outlast 1.0.0-rc.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "outlast-testkit",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "outlast"
-version = "1.0.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5b36adeacf2bfbf9857f7966c4bb3fd6c85778b3ed029ea41118d4c99b7e6d5"
 dependencies = [
@@ -1717,10 +1700,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "outlast"
+version = "1.0.0-rc.3"
+dependencies = [
+ "fail-parallel",
+ "futures-util",
+ "outlast 0.7.3",
+ "outlast 1.0.0-rc.2",
+ "outlast-testkit",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "outlast-abort"
 version = "0.0.0"
 dependencies = [
- "outlast 1.0.0-rc.2",
+ "outlast 1.0.0-rc.3",
  "sqlx",
  "tokio",
 ]
@@ -1729,7 +1729,7 @@ dependencies = [
 name = "outlast-bench"
 version = "0.0.0"
 dependencies = [
- "outlast 1.0.0-rc.2",
+ "outlast 1.0.0-rc.3",
  "outlast-testkit",
  "serde_json",
  "sqlx",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "outlast-testkit"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "sqlx",
  "testcontainers",

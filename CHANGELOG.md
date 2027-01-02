@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - After scheduling an earlier deadline, call `DeadlineWorker::wake` to get a local handle or use `deadline::Notifier` with `deadline::wake_on_notify` across processes. Signal after commit. The default polling interval is unchanged.
+- The `recovery` example times diagnosis, retry and verification for an ordered outbox, a failed deadline and a stopped projection.
 
 ### Changed
 

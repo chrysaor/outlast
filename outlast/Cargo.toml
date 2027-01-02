@@ -121,6 +121,11 @@ name = "refund"
 test = true
 required-features = ["saga"]
 
+[[example]]
+name = "recovery"
+test = true
+required-features = ["outbox", "deadline", "projection"]
+
 [package.metadata.docs.rs]
 all-features = true
 

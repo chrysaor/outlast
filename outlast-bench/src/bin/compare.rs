@@ -16,6 +16,7 @@ use sqlx::PgPool;
 
 const PGMQ: &str = include_str!("../../competitors/pgmq/pgmq.sql");
 const WALLET: &str = "CREATE TABLE wallet (id text PRIMARY KEY, balance bigint NOT NULL)";
+const PREFILL: usize = 2400;
 const WORKERS: usize = 2;
 const EACH_TAKES: usize = 16;
 
@@ -38,6 +39,8 @@ fn key(load: &str, producer: usize, n: usize) -> String {
     }
     let index = n * 8 + producer;
     match load {
+        "sustained" if producer == 0 => format!("k{}", n % 8),
+        "sustained" => "hot".to_owned(),
         "uniform" => format!("k{}", (n + producer * 8) % 64),
         "hot" if !index.is_multiple_of(5) => "hot".to_owned(),
         "hot" => format!("k{}", index / 5 % 63),
@@ -51,16 +54,22 @@ struct Deliveries {
     violations: usize,
     hot: Vec<u64>,
     other: Vec<u64>,
+    before_drain: usize,
+    last: Option<Instant>,
 }
 
 impl Deliveries {
     fn push(&mut self, key: &str, sequence: i64, latency: u64) {
+        self.last = Some(Instant::now());
         let count = self.counts.entry(key.to_owned()).or_default();
         *count += 1;
         self.violations += usize::from(sequence != *count);
         if key == "hot" {
             self.hot.push(latency);
         } else {
+            if self.hot.len() < PREFILL {
+                self.before_drain += 1;
+            }
             self.other.push(latency);
         }
     }
@@ -157,7 +166,7 @@ impl Load {
     }
 
     fn ordered(&self) -> bool {
-        matches!(self.name, "uniform" | "hot") || group_size(self.name).is_some()
+        matches!(self.name, "uniform" | "hot" | "sustained") || group_size(self.name).is_some()
     }
 }
 
@@ -170,7 +179,7 @@ struct Outcome {
     fsyncs: f64,
 }
 
-async fn produce<F, Fut>(load: &Load, db: &Postgres, enqueue: F) -> Duration
+async fn produce<F, Fut>(load: &Load, db: &Postgres, enqueue: F) -> Instant
 where
     F: Fn(PgPool, String) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = ()> + Send,
@@ -185,17 +194,20 @@ where
         producers.push(tokio::spawn(async move {
             for n in 0..each {
                 enqueue(pool.clone(), key(name, p, n)).await;
-                if !pause.is_zero() {
+                if !pause.is_zero() && (name != "sustained" || n + 1 < each) {
                     tokio::time::sleep(pause).await;
                 }
             }
+            let last = Instant::now();
             pool.close().await;
+            last
         }));
     }
+    let mut latest = started;
     for producer in producers {
-        producer.await.unwrap();
+        latest = latest.max(producer.await.unwrap());
     }
-    started.elapsed()
+    latest
 }
 
 async fn credit(tx: &mut sqlx::PgConnection, key: &str) {
@@ -295,7 +307,8 @@ async fn run(system: System, load: &Load) -> Outcome {
     if statements {
         reset_statements(&probe).await;
     }
-    let expected = load.producers * load.each;
+    let prefill = if load.name == "sustained" { PREFILL } else { 0 };
+    let expected = prefill + load.producers * load.each;
     let record = Record::new(expected);
     let ordered = load.ordered();
     let receiver = Receiver {
@@ -309,28 +322,10 @@ async fn run(system: System, load: &Load) -> Outcome {
     let stop = Stop(stop);
     let before = stats(&probe).await;
 
-    let mut tasks = Vec::new();
-    for _ in 0..WORKERS {
-        let pool = db.pool().await;
-        match system {
-            System::Pgmq | System::PgmqFifo => {
-                tasks.push(pgmq_worker(pool, receiver.clone(), stop.clone(), system))
-            }
-            _ => outlast_worker(
-                system,
-                pool,
-                db.pool().await,
-                receiver.clone(),
-                stop.clone(),
-                &mut tasks,
-            ),
-        }
-    }
     let notifier = (system == System::OutlastNotify).then_some(db.pool().await);
     let notifier = notifier.map(outbox::Notifier::new);
 
-    let started = Instant::now();
-    let published = produce(load, &db, move |pool: PgPool, key: String| {
+    let enqueue = move |pool: PgPool, key: String| {
         let notifier = notifier.clone();
         async move {
             let mut tx = pool.begin().await.unwrap();
@@ -379,8 +374,35 @@ async fn run(system: System, load: &Load) -> Outcome {
                 notifier.notify();
             }
         }
-    })
-    .await;
+    };
+    let prefill_started = Instant::now();
+    for _ in 0..prefill {
+        enqueue(probe.clone(), "hot".to_owned()).await;
+    }
+    let mut tasks = Vec::new();
+    for _ in 0..WORKERS {
+        let pool = db.pool().await;
+        match system {
+            System::Pgmq | System::PgmqFifo => {
+                tasks.push(pgmq_worker(pool, receiver.clone(), stop.clone(), system))
+            }
+            _ => outlast_worker(
+                system,
+                pool,
+                db.pool().await,
+                receiver.clone(),
+                stop.clone(),
+                &mut tasks,
+            ),
+        }
+    }
+    let started = if prefill > 0 {
+        prefill_started
+    } else {
+        Instant::now()
+    };
+    let last_publish = produce(load, &db, enqueue).await;
+    let published = started.elapsed();
     if expected == 0 {
         tokio::time::sleep(IDLE).await;
     } else {
@@ -401,6 +423,14 @@ async fn run(system: System, load: &Load) -> Outcome {
     if statements && expected > 0 {
         print_statements(&probe, system.name(), "message", expected).await;
     }
+    if prefill > 0 {
+        let query = match system {
+            System::PgmqFifo => "SELECT count(*) FROM pgmq.q_bench",
+            _ => "SELECT count(*) FROM outlast_outbox",
+        };
+        let left: i64 = sqlx::query_scalar(query).fetch_one(&probe).await.unwrap();
+        assert_eq!(left, 0);
+    }
     probe.close().await;
 
     let mut sorted = record.latencies.lock().unwrap().clone();
@@ -411,6 +441,9 @@ async fn run(system: System, load: &Load) -> Outcome {
     if let Some(log) = &receiver.deliveries {
         let mut log = log.lock().unwrap();
         let mut counts = HashMap::new();
+        if prefill > 0 {
+            counts.insert("hot".to_owned(), i64::try_from(prefill).unwrap());
+        }
         for producer in 0..load.producers {
             for n in 0..load.each {
                 *counts.entry(key(load.name, producer, n)).or_default() += 1;
@@ -433,6 +466,19 @@ async fn run(system: System, load: &Load) -> Outcome {
         if !log.hot.is_empty() {
             log.hot.sort_unstable();
             log.other.sort_unstable();
+            if prefill > 0 {
+                let drain = log.last.unwrap().saturating_duration_since(last_publish);
+                let n = log.before_drain;
+                println!(
+                    "{} probes before initial drain={n}/{} all probes p50 ms={:.1} p95 ms={:.1} p99 ms={:.1} drain after publish ms={:.1}",
+                    system.name(),
+                    log.other.len(),
+                    percentile(&log.other, 0.50),
+                    percentile(&log.other, 0.95),
+                    percentile(&log.other, 0.99),
+                    drain.as_secs_f64() * 1000.0,
+                );
+            }
             println!(
                 "hot p99 ms={:.1} other p99 ms={:.1}",
                 percentile(&log.hot, 0.99),
@@ -525,6 +571,12 @@ async fn main() {
         Load::repeated("thirty-three"),
         Load::repeated("uniform"),
         Load::repeated("hot"),
+        Load {
+            name: "sustained",
+            producers: 4,
+            each: 600,
+            pause: Duration::from_millis(5),
+        },
         Load {
             name: "idle",
             producers: 0,
@@ -634,6 +686,28 @@ mod tests {
         assert!(keys.values().all(|&count| count == 50));
         assert_eq!(hot, 2560);
         assert_eq!(key("burst", 2, 3), "k2-3");
+    }
+
+    #[test]
+    fn sustained_probes_rotate_independently_of_the_busy_key() {
+        for n in 0..600 {
+            assert_eq!(key("sustained", 0, n), format!("k{}", n % 8));
+            for p in 1..4 {
+                assert_eq!(key("sustained", p, n), "hot");
+            }
+        }
+    }
+
+    #[test]
+    fn only_probes_received_before_the_last_prefilled_message_count() {
+        let mut log = Deliveries::default();
+        for n in 1..PREFILL {
+            log.push("hot", i64::try_from(n).unwrap(), 0);
+        }
+        log.push("k0", 1, 13);
+        log.push("hot", i64::try_from(PREFILL).unwrap(), 0);
+        log.push("k1", 1, 99);
+        assert_eq!(&log.other[..log.before_drain], &[13]);
     }
 
     #[test]

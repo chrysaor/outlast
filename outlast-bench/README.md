@@ -169,6 +169,37 @@ receipts/s fell from 2,896 to 2,738 with one run at 1,371. Four runs
 give little evidence for small differences. These loads measure a
 publishing burst. They do not bound delay behind an arbitrary backlog.
 
+### Sustained writes behind a busy key
+
+Run `LOAD=sustained SYSTEMS=outlast-poll-100,pgmq-fifo ROUNDS=4 make bench BENCH=compare`.
+Before workers start, commit 2,400 messages on one key. Then three
+producers keep writing to that key while a fourth sends probes across
+eight other keys. Each sends 600 messages and pauses 5 ms between
+transactions. Slower commits reduce the arrival rate.
+
+The run checks the sequence and count for each key across all 4,800
+messages and checks that the queue is empty after shutdown. The count
+before initial drain includes probes received before the 2,400th receipt
+on the busy key. Probe percentiles include all 600 probes, including
+late ones. Drain time runs from the last producer finishing its last
+publish to the final receipt, or zero if all receipts came first.
+It excludes the final acknowledgement and shutdown. Overall rates
+include the initial fill and worker startup.
+
+Four alternating rounds on arm64 with PostgreSQL 18.7 gave these medians
+and ranges in milliseconds. Each median averages the middle two per-run
+values. Both systems received all 600 probes before the initial backlog
+drained in each round.
+
+| System | Probe p50 | Probe p95 | Probe p99 | Drain after publishing |
+| --- | ---: | ---: | ---: | ---: |
+| outlast-poll-100 | 3.2 (2.9-3.8) | 5.5 (4.6-13.8) | 7.5 (6.2-22.7) | 5686.6 (4503.6-8416.3) |
+| pgmq-fifo | 55.9 (9.8-495.9) | 919.4 (765.0-1766.4) | 1020.3 (976.0-1951.7) | 34455.7 (30356.1-37793.2) |
+
+These are local measurements of a finite backlog with a fast receiver.
+A handler that blocks, other traffic and a longer backlog can change the
+result. No latency threshold is enforced by CI.
+
 ## Deadline comparison
 
 `cargo run --release -p outlast-bench --bin deadlines` compares the deadlines of outlast with pgmq messages sent with a delay. Each scheduling transaction inserts a row of business data, and each handler updates it: outlast in the transaction that ends the deadline, pgmq in one transaction with `pgmq.delete` for each batch it read.

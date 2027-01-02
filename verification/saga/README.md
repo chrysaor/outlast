@@ -20,10 +20,10 @@ One instance, one or two callers that deliver one or two messages, each at most 
 
 | Model | Code |
 | --- | --- |
-| `Deliver` | `deliver`: `inbox::receive` of the message id, which waits for another transaction that holds the same id and finds it received after that one commits, then `lock`, `SELECT ... FOR UPDATE` of the instance, or `claim`, the insert of a new one, which waits for a transaction that inserts the same instance |
+| `Deliver` | `deliver_step` calls `receive` to record the message id, which waits for another transaction that holds the same id and finds it received after that one commits, then `lock`, `SELECT ... FOR UPDATE` of the instance, or `claim`, the insert of a new one, which waits for a transaction that inserts the same instance |
 | `Handle`, `Start` | `apply` and the commit of the caller's transaction: the effects, the commands, the deadline that the step cancels or schedules, and the new state, in one transaction |
 | `Dropped` | `Delivery::Ended` and `Delivery::NotStarted`: the message id is recorded and nothing else changes |
-| `Rollback` | The caller rolls its transaction back, after an error or a dropped future |
+| `Rollback` | The caller rolls back its transaction, or the savepoint around `deliver_step` discards the unfinished step after an error, cancellation or panic |
 | `Claim` | `deadline_claim.sql`: a deadline whose lease is free or ended gets a new token |
 | `Lock` | `Timeouts::handle` in the transaction of `DeadlineWorker::finish`: `lock` of the instance |
 | `Fire` | `apply` with the firing deadline, then `DELETE FROM outlast_deadline WHERE id = $1 AND lease_token = $2` in the same transaction, and the commit when it deleted one row. The deadline that fires is not kept by a step that keeps the deadline (`pending`) |

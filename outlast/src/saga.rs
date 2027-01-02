@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::types::Json;
-use sqlx::{PgConnection, PgTransaction};
+use sqlx::{Acquire, PgConnection, PgTransaction};
 use uuid::Uuid;
 
 /// The SQL that creates the table of this module, oldest first. Apply each
@@ -292,14 +292,32 @@ impl From<sqlx::Error> for Error {
 /// [`Delivery::Duplicate`], so give each message its own id, not one id to
 /// every instance it reaches.
 ///
-/// On an error, roll `tx` back.
+/// A savepoint protects the step from a partial commit if the future is
+/// dropped or an effect fails. On error or cancellation roll back `tx`.
+/// If the result was lost during release of the savepoint, retry with
+/// the same message id in a new transaction.
 pub async fn deliver<S: Saga>(
     tx: &mut PgTransaction<'_>,
     saga: &S,
     message_id: Uuid,
     message: &S::Message,
 ) -> Result<Delivery, Error> {
-    let conn: &mut PgConnection = tx;
+    let mut step = tx.begin().await?;
+    let result = deliver_step(&mut step, saga, message_id, message).await;
+    if result.is_ok() {
+        step.commit().await?;
+    } else {
+        step.rollback().await?;
+    }
+    result
+}
+
+async fn deliver_step<S: Saga>(
+    conn: &mut PgConnection,
+    saga: &S,
+    message_id: Uuid,
+    message: &S::Message,
+) -> Result<Delivery, Error> {
     let id = saga.id(message);
     let Some(mut instance) = receive(conn, &scoped::<S>(), message_id, S::KIND, &id).await? else {
         return Ok(Delivery::Duplicate);
@@ -332,7 +350,7 @@ pub async fn deliver<S: Saga>(
 /// Deletes the instances of `S` that ended more than `older_than` ago and
 /// the messages its inbox received more than `older_than` ago, oldest first
 /// and at most `limit` of each, and returns how many rows it deleted. Call
-/// it again until it returns 0.
+/// it again until it returns 0. Both deletes run in a single statement.
 ///
 /// An instance that has not ended is kept however old it is, but its
 /// messages are not: `older_than` must be longer than the longest time an
@@ -348,20 +366,26 @@ pub async fn forget_ended<S: Saga>(
     older_than: Duration,
     limit: u32,
 ) -> Result<u64, Error> {
-    let instances = sqlx::query(
-        "DELETE FROM outlast_saga WHERE (kind, id) IN ( \
-             SELECT kind, id FROM outlast_saga \
-             WHERE kind = $1 AND ended_at < now() - make_interval(secs => $2) \
-             ORDER BY ended_at LIMIT $3 FOR UPDATE SKIP LOCKED)",
+    let deleted: i64 = sqlx::query_scalar(
+        "WITH instances AS ( \
+             DELETE FROM outlast_saga WHERE (kind, id) IN ( \
+                 SELECT kind, id FROM outlast_saga \
+                 WHERE kind = $1 AND ended_at < now() - make_interval(secs => $2) \
+                 ORDER BY ended_at LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING 1), \
+         messages AS ( \
+             DELETE FROM outlast_inbox WHERE (consumer, message_id) IN ( \
+                 SELECT consumer, message_id FROM outlast_inbox \
+                 WHERE consumer = $4 AND received_at < now() - make_interval(secs => $2) \
+                 ORDER BY received_at LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING 1) \
+         SELECT (SELECT count(*) FROM instances) + (SELECT count(*) FROM messages)",
     )
     .bind(S::KIND)
     .bind(older_than.as_secs_f64())
     .bind(i64::from(limit))
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
-    let messages = crate::inbox::forget(&mut *conn, &scoped::<S>(), older_than, limit).await?;
-    Ok(instances + messages)
+    .bind(scoped::<S>())
+    .fetch_one(conn)
+    .await?;
+    Ok(deleted.unsigned_abs())
 }
 
 /// The [`DeadlineHandler`] that delivers the due deadlines of a saga to

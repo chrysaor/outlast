@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `saga::deliver` protects the entire step with a savepoint. A cancelled or failed step could leave an inbox receipt and partial effects if the caller committed anyway. Each successful call sends two extra statements. Median throughput fell 34% in the [local saga benchmark](outlast-bench/README.md#cost-of-protecting-a-saga-step). Roll back on error or cancellation and retry with the same message id.
+- `saga::forget_ended` deletes ended instances and old inbox records in one statement so a failed second delete cannot leave the first committed.
+
 ### Added
 
 - The `snapshot` example restores an application snapshot with `events::read_stream` and falls back to full replay when the saved event does not match.

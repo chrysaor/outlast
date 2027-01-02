@@ -190,6 +190,29 @@ not classify repeated IDs, implement retry policy or support every
 a stale version and caller rollback. Production use would also need the
 concurrent append suite and a deployment plan from [issue 56](https://github.com/chrysaor/outlast/issues/56).
 
+The [x86-64 run](https://github.com/chrysaor/outlast/actions/runs/53291972014)
+gave these p50 times in ms. Each pair is the forward and reverse pass.
+
+| Events | Added delay | outlast | function | sql | kurrentdb |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 ms | 2.30 / 2.35 | 2.77 / 2.09 | 1.79 / 1.67 | 2.84 / 1.73 |
+| 1 | 2 ms | 14.58 / 14.03 | 14.08 / 14.27 | 14.00 / 14.47 | 8.32 / 8.34 |
+| 1 | 5 ms | 26.16 / 26.29 | 25.94 / 26.20 | 26.74 / 26.86 | 14.76 / 14.45 |
+| 10 | 0 ms | 3.60 / 3.15 | 3.16 / 3.31 | 1.99 / 2.12 | 3.26 / 2.07 |
+| 10 | 2 ms | 21.46 / 21.27 | 14.87 / 15.00 | 14.13 / 14.48 | 9.98 / 8.94 |
+| 10 | 5 ms | 39.11 / 39.06 | 26.80 / 26.58 | 26.36 / 26.09 | 16.24 / 15.62 |
+
+At 5 ms the function raised ten-event throughput from 186 to 282 and
+from 177 to 278 appends/s. KurrentDB reached 391 and 432. The two saved
+round trips matter for distant batches. One event already takes one
+append statement. With no added delay even the batch p50 changed direction
+between passes. Tail latency varied too. At 2 ms the batch p99 went from
+44 to 65 ms in one pass and from 186 to 155 ms in the other.
+
+Keep the default free of functions. Before offering an opt-in path, measure
+a user's batch frequency, network latency and conflicts and check whether
+the gain justifies a separate migration and a second implementation.
+
 ## KurrentDB
 
 `outlast-bench/kurrent` compares the event store of outlast with [KurrentDB](https://www.kurrent.io/) (EventStoreDB), the best player for event stores. It is a crate of its own, outside the workspace, so that the gRPC client of KurrentDB and what it pulls in stay out of the dependencies of the workspace and of `cargo deny`:

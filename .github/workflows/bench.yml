@@ -15,7 +15,7 @@ on:
       load:
         description: One load to run, or all
         type: choice
-        options: [all, trickle, burst, idle, spread, backlog, wave]
+        options: [all, trickle, burst, uniform, hot, idle, spread, backlog, wave]
         default: all
       statements:
         description: Print the time of each SQL statement in the compare, deadline and parts runs, from pg_stat_statements
